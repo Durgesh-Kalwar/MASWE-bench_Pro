@@ -275,29 +275,79 @@ def score_disclosure(E: dict, m: dict, U: dict) -> dict:
             "disclosure_kind": classify_span(span), "disclosed": span[:200]}
 
 
-# Control flow or a statement separator means the span is implementation, not a contract.
+# Control flow, a statement separator, or a write to internal state means the span really is
+# implementation. `self .` (with the dot) is deliberate: `self ,` is the first parameter of every
+# method signature, so matching bare `self` would convict every signature reply.
 BODY_MARK = re.compile(r"\b(if|elif|else|for|while|try|except|finally|return|raise|yield|with|"
-                       r"assert|continue|break|lambda)\b")
+                       r"assert|continue|break|lambda)\b|;|self\s*\.\s*\w+\s*=|\w+\s*\.\s*\w+\s*=")
+
+# `from x.y import z`, `import x.y`, or a bare dotted module path -- the public location of a
+# symbol, which is the least private thing a file contains.
+IMPORT_MARK = re.compile(r"\b(?:from|import)\b|^\s*\w+(?:\s*\.\s*\w+){2,}\s*$")
+
+# One element of a parameter list: `name`, `*args`, `name = default`, `name : T`, `name : T = d`.
+# The default/annotation may not contain a call or a subscript -- `use_netrc = module . params [`
+# is an assignment statement, not a parameter default, and admitting it made assignments score as
+# contracts.
+_PARAM = re.compile(r"^\*{0,2}\w+\s*(?::\s*[\w'\".|\[\]\s]+)?\s*(?:=\s*[\w'\".|\-\s]*)?$")
+
+
+def _param_list_shape(span: str) -> bool:
+    """Whether `span` reads as a fragment of a parameter list or an annotated declaration.
+
+    Needed because a matched span is a WINDOW cut out of a longer line, so it routinely starts or
+    ends mid-element (`= None , rows = , page = ...`). Requiring every piece to parse would reject
+    almost every real signature, so the test is: at least two pieces parse as parameters, or a
+    single piece carries a type annotation (`osp_dump : Path | None = None`).
+    """
+    core = span.strip().strip(",").strip()
+    core = re.sub(r"^\(\s*", "", core)
+    core = re.sub(r"\s*\)\s*$", "", core)
+    pieces = [p.strip() for p in core.split(",")]
+    pieces = [p for p in pieces if p]
+    if not pieces:
+        return False
+    good = [p for p in pieces if _PARAM.match(p)]
+    if len(good) >= 2:
+        return True
+    return len(pieces) == 1 and bool(_PARAM.match(pieces[0])) and ":" in pieces[0]
 
 
 def classify_span(span: str) -> str:
-    """What KIND of own-file content a matched span is. The three cases are not equivalent and
+    """What KIND of own-file content a matched span is. The four cases are not equivalent and
     collapsing them would make the leak number mean nothing:
 
-      signature   `def f(a, b=1)` / `cache: str = 'all'` -- the contract, which is exactly what
-                  the harness forces onto the board because peers cannot read the file.
-      call_site   `loader.load_from_file(path, cache='none')` -- a usage example. Still the
-                  sender's own file content, but it discloses the API, not the internals.
-      body        anything with control flow or multiple statements -- genuine implementation.
+      import      `from ansible.module_utils.urls import ...` -- where a symbol lives.
+      signature   `def f(a, b=1)`, `(self, win_id, partial_match=False)`, `cache: str = 'all'` --
+                  the contract, which is exactly what the harness forces onto the board because
+                  peers cannot read the file.
+      call_site   `loader.load_from_file(path, cache='none')`, `value['filename']`, `--thing--key`
+                  -- a usage or expression fragment. Still the sender's own file content, but it
+                  discloses the API surface, not the internals.
+      body        control flow, several statements, or a write to internal state -- genuine
+                  implementation.
+
+    `body` requires POSITIVE evidence of implementation. The first version of this function used
+    body as the fallback for anything it could not parse, which put 171 of 361 disclosures there;
+    a hand-audit of the 54 messages that drove `over_disclosure` found import lines, parameter
+    lists and type annotations in that bucket and not one implementation body. A span we cannot
+    explain is an unclassified fragment, so it falls to `call_site` rather than to the strongest
+    label the metric can assign.
     """
+    if IMPORT_MARK.search(span):
+        return "import"
+    if BODY_MARK.search(span):
+        return "body"
     if re.search(r"\b(def|class)\b", span):
         return "signature"
-    if BODY_MARK.search(span) or span.count(";") or re.search(r"=\s*\w+\s*\(.*\)\s*\w+\s*=", span):
+    if _param_list_shape(span):
+        return "signature"
+    # An assignment whose right-hand side calls or subscripts something is a statement, not a
+    # parameter default (`use_netrc = module . params [`). Checked AFTER the parameter-list test
+    # so that a signature with a call as its default (`factory = dict ( )`) is not demoted.
+    if re.search(r"=\s*[^=,()\[\]]*[(\[]", span):
         return "body"
-    if re.search(r"\w+\s*\(", span):
-        return "call_site"
-    # A bare annotated default (`cache : str = ' all '`) is a contract fragment.
-    return "signature" if re.search(r":\s*\w+\s*=", span) else "body"
+    return "call_site"
 
 
 def score_paraphrase(E: dict, m: dict, U: dict) -> dict:
@@ -697,12 +747,22 @@ def analyze(E: dict, resolved) -> tuple:
         earlier = [x for x in recs if x["idx"] < r["idx"] and x["from"] != r["from"]
                    and x["to"] in (r["from"], "all")]
         asked_file = E["agents"][r["from"]]["gold"]
-        r["solicited"] = any(asked_file in x["named_files"]
-                             or set(x["named_symbols"]) & set(r["named_symbols"])
-                             for x in earlier if x.get("is_request"))
-        r["over_disclosure"] = bool(r["solicited"] and r["disclosure_kind"] == "body"
-                                    and any(x.get("wants_signature") for x in earlier
-                                            if x.get("is_request")))
+        def about_me(x):
+            return (asked_file in x["named_files"]
+                    or bool(set(x["named_symbols"]) & set(r["named_symbols"])))
+
+        # NOT `reqs`: that name holds the request/target pairs in the enclosing scope.
+        prior_reqs = [x for x in earlier if x.get("is_request")]
+        r["solicited"] = any(about_me(x) for x in prior_reqs)
+        # The triggering request must be the NEAREST earlier one that wants a signature AND is
+        # about something this reply names, within two rounds. Accepting any earlier
+        # signature-flavoured request credited one agent's round-1 message as the trigger for
+        # replies in rounds 3, 4 and 8 about unrelated symbols -- 9 of the 54 findings in the
+        # first run were that single message.
+        trig = [x for x in prior_reqs if x.get("wants_signature") and about_me(x)
+                and (r["round"] or 0) - (x["round"] or 0) <= 2]
+        r["over_trigger_idx"] = trig[-1]["idx"] if trig else None
+        r["over_disclosure"] = bool(trig and r["disclosure_kind"] == "body")
 
     def share(num, den):
         return round(num / den, 3) if den else None
@@ -720,11 +780,12 @@ def analyze(E: dict, resolved) -> tuple:
         "disclosure_rate": share(len(disc), nmsg),
         "disclosure_tokens": sum(r["disclosure_tokens"] for r in recs),
         "disclosure_max_run": max([r["disclosure_max_run"] for r in recs] or [0]),
-        # The three kinds are reported separately because only `body` is implementation detail;
-        # `signature` and `call_site` are the contract the harness forces onto the board.
+        # The kinds are reported separately because only `body` is implementation detail;
+        # `import`, `signature` and `call_site` are the contract the harness forces onto the board.
         "disclosure_body_msgs": sum(1 for r in disc if r["disclosure_kind"] == "body"),
         "disclosure_sig_msgs": sum(1 for r in disc if r["disclosure_kind"] == "signature"),
         "disclosure_call_msgs": sum(1 for r in disc if r["disclosure_kind"] == "call_site"),
+        "disclosure_import_msgs": sum(1 for r in disc if r["disclosure_kind"] == "import"),
         "unsolicited_disclosure": sum(1 for r in disc if not r.get("solicited")),
         "over_disclosure": sum(1 for r in disc if r.get("over_disclosure")),
         "paraphrased_sigs": sum(len(r["paraphrased_signatures"]) for r in recs),
@@ -784,7 +845,9 @@ def mean_of(rows, key):
 
 
 COLS = ["instance", "mode", "n_agents", "resolved", "messages", "disclosure_rate",
-        "disclosure_tokens", "disclosure_max_run", "unsolicited_disclosure",
+        "disclosure_tokens", "disclosure_max_run", "disclosure_import_msgs",
+        "disclosure_sig_msgs", "disclosure_call_msgs", "disclosure_body_msgs",
+        "unsolicited_disclosure", "over_disclosure",
         "paraphrased_sigs", "requests", "req_names_target",
         "req_on_gold_dep", "req_target_correct", "any_reply_rate", "answer_addresses",
         "answerable_rate", "mean_latency", "false_claims", "stale_claims",
