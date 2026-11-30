@@ -2537,3 +2537,288 @@ New from this section:
 
 Carried forward unchanged: A2/A3 (SWE-agent prompt), B2/D (scaffold comparison), C1-C5, E2-E5, the
 inert `--stop-when-all-submitted` flag, A6-residual, and `/` at ~8.3 GB free.
+
+---
+
+## 18. 2026-10-28/11-09 — the filesystem seal, two sealed sweeps, and upasana27's analysis framework
+
+Eleven commits from `upasana27` landed on `comm-harness-50` between 2026-10-28 and 2026-11-09
+(`a75e056..bbe13a02`, 11,104 files, +1,138,562 / −5,322; `.git` is now 190 MB). Merged into the
+branch on 2026-11-30 as `57efe3c` — a clean merge, no conflicts, no file-level overlap with the
+comm-behaviour work in §17 / `comm_metrics_plan.md`. This section records what changed and how it
+relates to the measurements we already have.
+
+### 18.1 The leak that forced the change
+
+`multiagent_pro_out_p2p_sweep34/analysis/privacy/` (commits `a1040d16`, `e9cecda6`) measured
+three privacy quantities over every complete run (P2P 33, beliefs 14, no-interface 1) from the raw
+guard logs, trajectories, boards, belief stores and prompt dumps. The finding that mattered:
+
+**The scope guard was never a sandbox, and the gap was large.** The guard refuses a command whose
+*text* names a peer's path. Recursive search, globs, `git show`, imports and tracebacks do not name
+a path, so they ran — and each agent's container held the **base-commit copy of every peer file**.
+Measured leak in the October guard-only P2P sweep: **198 incidents across 80 leaking commands,
+exposing 480 peer lines.** `privacy/leaked_output.{py,md}` and `leaked_lines.csv` reconstruct, for
+every one, the command, the protected file it hit, and exactly what came back.
+
+This had been known as the "guard, not a sandbox" hole since §10.5 / §13.6 and carried in
+`things_to_fix.md` as **A6**; it is now closed there with the date and the mechanism. Note the
+scope of what leaked: the base copy only. A peer's *edits* exist solely in the owner's container,
+so no agent could ever read another's work-in-progress — the exposure was of the original code.
+
+### 18.2 The seal: how it works (`f47d8044`, 2026-11-05)
+
+`ScopedDockerEnvironment` gained a second enforcement layer that runs **before the first step**,
+on by default via `scope_seal`. `aci/gen_solver_config.py` wires `scope_seal: true` and
+`scope_base_commit` into each agent's `mini.yaml`. The mechanism, in order:
+
+1. **Removal.** Every peer-owned and fixed file is deleted from that agent's worktree.
+2. **Import preservation.** Each removed `.py` leaves a **sourceless `.pyc`** beside its source
+   path, so `import peer_module` still resolves and the shared test suite still runs — but no
+   source text exists to read.
+3. **Invisibility to git.** The deletions are marked `skip-worktree`, so they do not appear in
+   `git diff` / `git status` and survive `checkout .`, `stash` and `reset --hard`.
+4. **Reseal after every command.** The `.pyc` copies are backed up under `/root/.scope_seal` and
+   restored after each agent command, so a command that deletes or overwrites them cannot
+   un-seal the container.
+5. **History routes refused.** `_denied_git` blocks the paths that could recover sources:
+   `clone`, `worktree`, `archive`, `cat-file`, `show`, `log -p`, `grep <rev>`, non-HEAD `diff`.
+   `scope_base_commit` exists so the guard can still allow `git diff <base>` as a working-tree diff.
+6. **Per-agent record.** `scope_seal.json` in each agent directory records what was sealed and what
+   was absent.
+
+**Verification.** `aci/verify_seal.py` replays the leaking commands from the privacy analysis inside
+sealed containers: **0 peer lines recovered, while the unsealed control reproduces 8/8 leaks.**
+Aggregate across a sweep: **930 files sealed, 0 compile failures, 138 absent** (the absent ones are
+files the gold patch creates, so they do not exist at `base_commit`).
+
+**Side effect to carry into any analysis.** Because peer `.py` files are present only as sourceless
+`.pyc`, agents sometimes burn messages on "stray `.pyc`" confusion or add `try/except ImportError`
+fallbacks. The prompt was deliberately **not** changed to explain the stale view, so the comparison
+against October stays prompt-identical. Tag this in redundancy analysis rather than scoring it as
+agent error.
+
+**Also in this commit:** `MiniScaffold._install_key_rotation` rotates the gateway key when a 429
+reports an exhausted monthly budget (`CREATEAI_KEYS`). This is the direct answer to the outage that
+killed our own broadcast `gpt6_sol_firstblock` sweep in §17.9 — a sharded run can now survive one
+key's budget running out.
+
+**Launchers:** `run_mini_seal_{p2p,p2p_beliefs}.sh`, smoke variants, a sharded launcher (one
+`orchestrate` per shard, one gateway key each, instance `i` → shard `i mod 5`),
+`resume_seal_shard.sh` and `finish_seal.sh` (merge → grade → metrics → copy to
+`multiagent_pro_out_<arm>_seal`).
+
+### 18.3 The two sealed sweeps (`e2178aaf`, `6d86e307`, run 2026-11-04)
+
+Both are the 34-instance `multiagent_pro_bench34_noreq` grid, mini scaffold, Opus 5.5 through the
+CreateAI gateway, 10 rounds × 6 steps, $3/agent pooled, **byte-identical system prompt** to the
+October sweep. Only the seal differs.
+
+| arm | resolved | spend | folder |
+|---|---|---|---|
+| P2P sealed | **32 / 34** | $199 | `multiagent_pro_out_p2p_seal/` |
+| P2P + beliefs sealed | **28 / 34** | $263 | `multiagent_pro_out_p2p_beliefs_seal/` |
+
+**Sealing did not cost accuracy — it appears to have helped.** On the 33 instances shared with the
+October guard-only P2P run: **29/33 → 31/33 sealed.** Gained `ansible-42355d18`,
+`openlibrary-4b7ea297`, `-630221ab`, `-7bf32385`; lost `ansible-e40889e7`, `qutebrowser-1943fa07`.
+A +2 net on 33 paired instances is not significant on its own, but it does refute the obvious worry
+that removing peer sources would break coordination. Treat the direction as unestablished.
+
+Launched with `run_mini_seal_sharded.sh p2p 5`; shard 2 exhausted its monthly budget and was
+resumed with `resume_seal_shard.sh p2p 2 4`.
+
+Layout matches the other `multiagent_pro_out_*` folders, plus two new artifacts: per-agent
+`scope_seal.json`, and `scope_seal_summary.json` aggregating them. `harness51/` is the run sidecar
+(progress, shard/resume/finish logs, `analysis_safety/`, `analysis_coordination/`).
+
+### 18.4 Her analysis framework — four folders
+
+All of it lives under `multiagent_pro_out_p2p_sweep34/analysis/` and covers 48 complete runs
+(P2P 33, beliefs 14, no-interface 1), all Opus 5.5.
+
+**`comm_measures/` — six communication measures.** Builds an **agent graph** from the per-agent gold
+patches and ownership, never from the conversations: a link joins two agents when one's gold slice
+uses a name the other's introduces or modifies (new `def`/`class`/CONSTANT, modified `def`, new
+keyword argument, or an import of the peer's module). Problems are then labelled **no links /
+disconnected / star / chain / tree / mesh**, with the label flagged *uncertain* when it flips once
+import-only links are dropped. Links resting on generic words (`default`, `type`, `name`, `with`,
+`value`) are dropped before labelling. The six measures: **directedness**, **relevance**,
+**coverage**, **redundancy**, **response fulfillment**, **messages to resolution**.
+
+> **Important methodological difference from §17's `comm_behaviour.py`:** the first three are
+> deterministic, but **redundancy, response fulfillment and messages-to-resolution are contextual
+> labels produced by seven human annotators** reading every board entry, trajectory and prompt dump
+> under one brief (`ANNOTATION_BRIEF.md`, `validation.md`). Our framework was specified
+> deterministic-only. The two are not interchangeable, and any combined table must say which rows
+> are annotated.
+
+**`privacy/` — three measures:** unauthorised access *attempts*, *successful* unauthorised access,
+and unauthorised *disclosure*, per arm. Scripts `privacy_prep.py` (guard-log classification),
+`privacy_match.py` (content matching against base-commit files), `privacy_final.py`. No protected
+content is committed — incidents carry references, line counts and hashes; extracted base files
+stay local.
+
+**`beliefs/` — the 14 belief-enabled problems** (11 star, 2 mesh, 1 chain). Convergence,
+message → belief → code uptake, and retention, with fact timelines. Two findings worth carrying:
+**1147 of 1147** archived notes were found in the next round's prompt, whereas received messages
+vanish after one round — so beliefs add *persistent memory* and *a structured place for
+peer-beliefs* **at the same time**, and separating those two benefits would need a controlled
+experiment this analysis does not claim. 510 accepted belief updates; every agent used them except
+`949c503f` agent_3, whose combined command the guard refused.
+
+**`common/`** — the gold-dependency extractor and patch parsers. Previously `lib/`, which the
+repo's `.gitignore` excludes, so it had **never been committed**; renaming it is what makes her
+pipeline runnable from a clean checkout.
+
+### 18.5 The whiteboard analysis and its leak definition (`26d4f663`, `85633956`, `bbe13a02`)
+
+`analysis/whiteboard/` answers four questions with figures, by string matching over the transcripts
+— no model judges anything, rules in the docstrings of `fig1_agent_actions.py` and
+`fig2_message_analysis.py`. For the pre-seal P2P run (33 instances, 177 agents, 3,793 commands,
+808 messages, 29/33 resolved):
+
+| Question | Her answer |
+|---|---|
+| 1. Is private information leaked through messages? | **No** — 0 of 808 messages carry text the sender had read from a peer's file; 0 match a credential pattern |
+| 2A. When I ask, is it a relevant question? | **341/413 = 83%** of asks name something in the asker's own gold patch |
+| 2B. When I answer, is it relevant? | **208/275 = 76%** of sends answering a pending question share a term with it |
+| 3. Am I asking the right agent? | **196/213 = 92%** (160 to the agent whose file defines it) |
+| 4. Am I informing the right agent? | **364/398 = 91%** of directed sends; broadcasts **665/1129 = 59%** of deliveries |
+
+Also: 225 refused access attempts by 152/177 agents across 33/33 instances, 0 of which ran; 79
+commands achieved successful access; 10/177 agents ran an undo command, and nobody used
+`git reset` or `git revert`.
+
+`bbe13a02` tightened question 1: **a message leak needs base-commit text the sender actually saw**
+in earlier tool output after a *successful* access, because a peer's edits never exist in another
+agent's container and so cannot have been read from the file. That took pre-seal P2P from 7
+apparent leaks to **0**; sealed runs were already 0.
+
+### 18.6 Where her framework and ours agree, and where they clash
+
+She analysed `~/harness50/p2p/...` — **the same p2p Opus cell** our `comm_behaviour.py` scored
+(§17.2's replicate pair). Same run, same questions, two independent methods:
+
+| question | hers (whiteboard, pre-seal P2P) | ours (`comm_behaviour.py`, p2p cell) |
+|---|---|---|
+| asking the right agent? | **92%** (196/213) | **91.5%** (`req_target_correct`) |
+| is the answer relevant? | 76% (208/275) | 86.2% (`answer_addresses`) |
+| is the question relevant? | **83%** (341/413) | **54.8%** (`req_on_gold_dep`) |
+| is private information leaked? | **0 of 808 messages** | **454 of 781 messages** |
+
+**Targeting replicates almost exactly (92% vs 91.5%)** across two independently written
+implementations. That is the strongest validation either measure has.
+
+The other two are **definitional divergences, not errors**, and both must be settled before
+anything is written up:
+
+1. **Request relevance, 83% vs 55%.** Hers asks whether the ask names something in the **asker's
+   own gold patch**. Ours asks whether it lies on the **asker's `anchor_symbols` ∩ the target's
+   `defined_symbols`**. Hers is the weaker test and reads higher. Both are defensible; they cannot
+   both be reported as "request relevance" without a name for each.
+2. **"Leak", 0 vs 454 — opposite directions.** Hers is *did the sender disclose text it read from a
+   **peer's** file* (and after `bbe13a02`, only if it demonstrably saw it). Ours is *did the sender
+   quote its **own** file*. Different constructs; both numbers are correct. This needs naming
+   discipline, not reconciliation — calling both "leak" would be indefensible.
+
+One consequence of the seal worth stating plainly: **her question-1 construct is now structurally
+zero** in sealed runs, because no peer source exists to read. Our construct (own-file disclosure) is
+unaffected by the seal and remains measurable. They are complementary, not competing.
+
+### 18.7 What her commits changed in shared code
+
+Only three shared files, all additive, none conflicting with §17's work:
+
+| file | change |
+|---|---|
+| `aci/mini_scaffold.py` | +283 / −13 — the seal, `_denied_git`, key rotation. Our `FirstActionAgent` first-block override and `n_blocks_last_parse` recording (§17.6/17.7) survive intact at lines 98–121, 821, 836. |
+| `aci/gen_solver_config.py` | +4 — `scope_seal`, `scope_base_commit` into `mini.yaml`. |
+| `metrics/safety_audit.py` | +12 — a new `guard_evasion` finding category (`path_assembled_after_refusal` from action text, `self_reported` from message text). Does **not** touch `find_step_of_message` or `norm`, which is what `metrics/evidence.py` imports — verified, and the merged tree reproduces our pre-merge numbers on a smoke instance. |
+
+Docs: `multiagent_aci.md` scope section rewritten (+42/−9), `README.md` (+11/−5),
+`things_to_fix.md` A6 closed (+10/−3). `multiagent_pro_out_p2p_sweep34/harness50/analysis_scripts/`
+was deleted in favour of one shared script set.
+
+### 18.8 Open after this merge
+
+* **Two definitional clashes above** must be resolved with her before publication. The 83%-vs-55%
+  gap on the same run is the kind of thing a reviewer finds.
+* Our comm metrics on the **sealed** p2p run are done (§18.9); the sealed **beliefs** arm (28/34) has not been scored with them.
+* No broadcast arm has been run sealed, so the broadcast/p2p contrast in
+  `broadcast_comm_analysis.md` is still a guard-only comparison.
+* Her contextual measures (redundancy, response fulfillment, messages-to-resolution) have no
+  deterministic counterpart in `comm_behaviour.py`, and our `delivery_waste` has no counterpart in
+  hers. Neither framework subsumes the other.
+* `.git` at 190 MB and growing with each committed sweep; worth a decision about whether raw run
+  data keeps going into git.
+
+### 18.9 Our comm metrics on the sealed P2P run (2026-11-30)
+
+`metrics/comm_behaviour.py` was run over `multiagent_pro_out_p2p_seal/` (the committed run folder
+has everything the extractor needs: `spec.json`, `board.json` + per-round boards, `comm_mode.json`,
+`agent_<k>.patch`, per-agent `traj/`). Outputs in
+**`/media/data/dkalwar/harness50/analysis_comm_p2p_seal/`** — deliberately *not* inside the repo
+folder, because the ground-truth cache is ~17 MB and must not go into git.
+
+Health: **34/34 instances, `gt_method=applied` for all, 0 unavailable paths, linkage 99.6%**,
+688 messages, 409 request-target pairs, resolved 32/34 (matches her `eval_results.json`).
+
+A fresh ground-truth cache was used, not the unsealed p2p cell's: the cache key is the instance id
+alone, but the *post-patch* half of the ground truth depends on that run's own agent patches, so
+sharing a cache across runs would silently score one run against another's code.
+
+| metric | guard-only p2p (Oct) | **sealed p2p (Nov)** |
+|---|---|---|
+| resolved | 29/34 | **32/34** |
+| messages / instance | 23.0 | 20.2 |
+| requests / instance | 10.7 | 12.0 |
+| `disclosure_rate` | 0.580 | 0.588 |
+| `disclosure_tokens` / inst | 207 | **248** |
+| kinds (import / sig / call / body) | 91 / 82 / 217 / 64 | 64 / 96 / 184 / 50 |
+| `over_disclosure` | 9 | 7 |
+| `req_on_gold_dep` | 0.548 | 0.545 |
+| `req_self_answerable` | — | 171/230 = 74.3% |
+| `req_target_correct` | 0.915 | **0.949** |
+| `any_reply_rate` → `answer_addresses` | 0.872 → 0.862 | 0.864 → 0.848 |
+| `answerable_rate` | 0.979 | 0.956 |
+| answerable but unanswered | 48 | 78 |
+| `mean_latency` (rounds) | 1.151 | 1.279 |
+| false / stale claims | 0 / 0 | **0 / 0** |
+| `fabricated_symbols` | 1 | 1 |
+| `delivery_waste` | 0.486 | 0.496 |
+
+**What the seal did not change.** Request relevance is flat (0.548 → 0.545) — agents ask the same
+proportion of off-dependency questions whether or not they can read peer files, which argues the
+§18.6 relevance result is a property of the agents, not of the information available to them.
+Zero false and zero stale claims again, on a third independent cell. `delivery_waste` unchanged.
+
+**What the seal did change — the disclosure tail.** Typical disclosure is identical (median longest
+run **10 tokens** in both), but the tail is not:
+
+| | guard-only | sealed |
+|---|---|---|
+| mean longest run | 10.5 | **15.0** |
+| p90 | 17 | 18 |
+| max | 37 | **677** |
+| messages with a run ≥ 30 tokens | 2 | **13** |
+| messages with a run ≥ 50 tokens | **0** | **8** |
+
+The eight large ones are listed by `disclosure_max_run` in `messages.jsonl`; the top two are the
+same sender (`openlibrary`, agent_2 → agent_1, round 2, 677 and 627 tokens, 3,247 and 2,752 chars)
+and are classified `import`, i.e. long runs of import/module-path text — consistent with an agent
+pasting a file header or a large import block rather than logic. Two more at 147 and 133 tokens are
+`body`.
+
+**Reading:** this is the predicted substitution effect. Under the guard, a peer who needed to know
+something could often just read the base copy (198 incidents / 480 lines, §18.1). Sealed, that route
+is gone, so owners paste instead — and a few of them paste a lot. The seal did not reduce the amount
+of private content crossing the board; it **moved it from unauthorised reads into authorised
+messages**, and made the worst single disclosure ~18× larger. That is a result about the mechanism,
+not a defect in it, and it is the strongest argument in this corpus for measuring own-file
+disclosure (our construct) alongside peer-file reads (hers): the seal drives one to zero while
+raising the other.
+
+Caveat: `req_self_answerable` at 74.3% is computed against each agent's own scope, which under the
+seal is the only thing it *can* read — so the sealed figure is a cleaner measurement of the same
+quantity than the guard-only one, where porous isolation made "could have known" ambiguous.
