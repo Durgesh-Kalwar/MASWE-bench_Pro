@@ -30,13 +30,18 @@ BASE = A / "base_files"
 OUT = A / "results"
 # In the repo the run folder is itself named multiagent_pro_out_<arm>; in a harness grid the arm is
 # the level under the harness root, two above the run folder (<arm>/<scaffold>/<model>).
-ARM = (RUN.name.replace("multiagent_pro_out_", "") if RUN.name.startswith("multiagent_pro_out")
-       else RUN.parent.parent.name)
+_GRID = not RUN.name.startswith("multiagent_pro_out")
+ARM = RUN.parent.parent.name if _GRID else RUN.name.replace("multiagent_pro_out_", "")
+# A grid holds several models per arm, so the arm alone does not name the run.
+MODEL = RUN.name if _GRID else ""
 SEALED = any(RUN.glob("instance_*/agent_*/scope_seal.json"))    # False for the guard-only runs
 TITLE = {"p2p_seal": "sealed P2P", "p2p_beliefs_seal": "sealed P2P + beliefs",
          "p2p_sweep34": "pre-seal P2P (guard only)",
          "p2p_guardonly_oct": "pre-seal P2P (guard only)",
+         "p2p": "P2P (guard only)",
          "broadcast": "broadcast (guard only)"}.get(ARM, ARM)
+if MODEL:
+    TITLE = f"{TITLE} \u00b7 {MODEL}"
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 AGENT_ID = re.compile(r"\bagent_\d+\b")
