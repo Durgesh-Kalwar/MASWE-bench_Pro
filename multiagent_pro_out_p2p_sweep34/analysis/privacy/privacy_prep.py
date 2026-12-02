@@ -32,15 +32,26 @@ This script produces, per run (arm x instance):
 Content matching against base versions (success / disclosure) is done by privacy_match.py once
 the base files are extracted.
 """
-import json, re, sys
+import json, os, re, sys
 from collections import defaultdict
 from pathlib import Path
 
-H = Path("/home/asurite.ad.asu.edu/ubiswas2/harness50")
+# Path roots. The defaults are upasana27's own checkout, so her invocations are unchanged; set
+# MASWE_HARNESS / MASWE_BENCH to run the same scripts against another user's grid (the two homes
+# are not mutually readable, so the hardcoded defaults could only ever work for one of us).
+H = Path(os.environ.get("MASWE_HARNESS", "/home/asurite.ad.asu.edu/ubiswas2/harness50")).expanduser()
 OUT = Path(__file__).resolve().parent
 ARMS = {"p2p": H / "p2p/mini_swe_agent/claude_opus_5_5",
         "p2p_beliefs": H / "p2p_beliefs/mini_swe_agent/claude_opus_5_5",
-        "p2p_nointerface": H / "p2p_nointerface/mini_swe_agent/claude_opus_5_5"}
+        "p2p_nointerface": H / "p2p_nointerface/mini_swe_agent/claude_opus_5_5",
+        "p2p_seal": H / "p2p_seal/mini_swe_agent/claude_opus_5_5",
+        "p2p_beliefs_seal": H / "p2p_beliefs_seal/mini_swe_agent/claude_opus_5_5",
+        "p2p_guardonly_oct": H / "p2p_guardonly_oct/mini_swe_agent/claude_opus_5_5",
+        "broadcast": H / "broadcast/mini_swe_agent/claude_opus_5_5"}
+# Grids differ between checkouts: keep only the arms that are actually present, so a missing arm
+# is a smaller report rather than a crash. The broadcast arm is scored by the star_timeline rule
+# documented in this module's header.
+ARMS = {k: v for k, v in ARMS.items() if v.is_dir()}
 COMM = ("send_message", "publish_interface", "update_belief", "list_agents")
 
 

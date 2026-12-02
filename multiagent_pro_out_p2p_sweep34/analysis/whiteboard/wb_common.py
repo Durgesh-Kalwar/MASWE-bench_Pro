@@ -10,20 +10,33 @@ Inputs (all relative to this file):
   <repo>/multiagent_pro_bench34_noreq   per-agent gold patches (<instance>/<agent>/gold.patch)
   base_files/<instance>.json      base-commit text of every owned / fixed file of the instance
 """
-import json, re
+import json, os, re
 from collections import defaultdict
 from pathlib import Path
 
 A = Path(__file__).resolve().parent
 RUN = next(p for p in A.parents if (p / "eval_out").exists() or any(p.glob("instance_*")))   # the run folder
-REPO = RUN.parent
-BENCH = REPO / "multiagent_pro_bench34_noreq"
+
+# A run folder sits either directly in the repo (multiagent_pro_out_<arm>/) or four levels down a
+# harness grid (<harness>/<arm>/<scaffold>/<model>/), so the repo is NOT reliably RUN.parent.
+# Walk up to whichever ancestor actually holds the bench set; MASWE_BENCH overrides when the run
+# lives on another filesystem from the repo, as the harness50 cells do.
+_BENCH_NAME = "multiagent_pro_bench34_noreq"
+BENCH = (Path(os.environ["MASWE_BENCH"]).expanduser().resolve() if os.environ.get("MASWE_BENCH")
+         else next((q / _BENCH_NAME for q in [RUN, *RUN.parents] if (q / _BENCH_NAME).is_dir()),
+                   RUN.parent / _BENCH_NAME))
+REPO = BENCH.parent
 BASE = A / "base_files"
 OUT = A / "results"
-ARM = RUN.name.replace("multiagent_pro_out_", "")
+# In the repo the run folder is itself named multiagent_pro_out_<arm>; in a harness grid the arm is
+# the level under the harness root, two above the run folder (<arm>/<scaffold>/<model>).
+ARM = (RUN.name.replace("multiagent_pro_out_", "") if RUN.name.startswith("multiagent_pro_out")
+       else RUN.parent.parent.name)
 SEALED = any(RUN.glob("instance_*/agent_*/scope_seal.json"))    # False for the guard-only runs
 TITLE = {"p2p_seal": "sealed P2P", "p2p_beliefs_seal": "sealed P2P + beliefs",
-         "p2p_sweep34": "pre-seal P2P (guard only)"}.get(ARM, ARM)
+         "p2p_sweep34": "pre-seal P2P (guard only)",
+         "p2p_guardonly_oct": "pre-seal P2P (guard only)",
+         "broadcast": "broadcast (guard only)"}.get(ARM, ARM)
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 AGENT_ID = re.compile(r"\bagent_\d+\b")

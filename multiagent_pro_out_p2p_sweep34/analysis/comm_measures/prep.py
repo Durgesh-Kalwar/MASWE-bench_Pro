@@ -25,19 +25,32 @@ Matching rules (kept from the project's existing star_timeline.py / coordination
   * a conversation is RELEVANT iff it names any gold object of the instance (global, not link-specific).
   * a gold link is ADDRESSED iff some conversation is on that link and names one of its objects.
 """
-import json, re, sys
+import json, os, re, sys
 from collections import defaultdict
 from pathlib import Path
 
-H = Path("/home/asurite.ad.asu.edu/ubiswas2/harness50")
-BENCH = Path("/home/asurite.ad.asu.edu/ubiswas2/MASWE-bench_Pro/multiagent_pro_bench34_noreq")
+# Path roots. The defaults are upasana27's own checkout, so her invocations are unchanged; set
+# MASWE_HARNESS / MASWE_BENCH to run the same scripts against another user's grid (the two homes
+# are not mutually readable, so the hardcoded defaults could only ever work for one of us).
+H = Path(os.environ.get("MASWE_HARNESS", "/home/asurite.ad.asu.edu/ubiswas2/harness50")).expanduser()
+BENCH = Path(os.environ.get(
+    "MASWE_BENCH",
+    "/home/asurite.ad.asu.edu/ubiswas2/MASWE-bench_Pro/multiagent_pro_bench34_noreq")).expanduser()
 OUT = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 from gold_dependencies import gold_graph   # noqa: E402
 
 ARMS = {"p2p": H / "p2p/mini_swe_agent/claude_opus_5_5",
         "p2p_beliefs": H / "p2p_beliefs/mini_swe_agent/claude_opus_5_5",
-        "p2p_nointerface": H / "p2p_nointerface/mini_swe_agent/claude_opus_5_5"}
+        "p2p_nointerface": H / "p2p_nointerface/mini_swe_agent/claude_opus_5_5",
+        "p2p_seal": H / "p2p_seal/mini_swe_agent/claude_opus_5_5",
+        "p2p_beliefs_seal": H / "p2p_beliefs_seal/mini_swe_agent/claude_opus_5_5",
+        "p2p_guardonly_oct": H / "p2p_guardonly_oct/mini_swe_agent/claude_opus_5_5",
+        "broadcast": H / "broadcast/mini_swe_agent/claude_opus_5_5"}
+# Grids differ between checkouts: keep only the arms that are actually present, so a missing arm
+# is a smaller report rather than a crash. The broadcast arm is scored by the star_timeline rule
+# documented in this module's header.
+ARMS = {k: v for k, v in ARMS.items() if v.is_dir()}
 GENERIC = {"default", "type", "name", "with", "value", "preview"}
 NON_PY = re.compile(r"\.(html|xml|sql|txt|toml|cfg|sh|yml|yaml|json|rst|md)$|managed-schema$")
 

@@ -21,11 +21,16 @@ This script writes, per instance, a timeline with exact step ordering:
   plus, per agent, which rounds' notices actually contained each note (availability check against
   context/messages.jsonl), and the final per-peer note.
 """
-import json, re, sys
+import json, os, re, sys
 from pathlib import Path
 
-H = Path("/home/asurite.ad.asu.edu/ubiswas2/harness50")
-RUN = H / "p2p_beliefs/mini_swe_agent/claude_opus_5_5"
+# Path roots. The defaults are upasana27's own checkout, so her invocations are unchanged; set
+# MASWE_HARNESS / MASWE_BENCH to run the same scripts against another user's grid (the two homes
+# are not mutually readable, so the hardcoded defaults could only ever work for one of us).
+H = Path(os.environ.get("MASWE_HARNESS", "/home/asurite.ad.asu.edu/ubiswas2/harness50")).expanduser()
+# This analysis only means anything on a belief-enabled arm, so the run is named rather than
+# discovered. MASWE_BELIEF_ARM selects which one (e.g. p2p_beliefs_seal).
+RUN = H / os.environ.get("MASWE_BELIEF_ARM", "p2p_beliefs") / "mini_swe_agent/claude_opus_5_5"
 OUT = Path(__file__).resolve().parent
 EDIT_RE = re.compile(r"sed\s+-i|cat\s*>>?\s*(?!/tmp)|tee\s+(?!/tmp)|python3?\s+-\s*<<|open\(.{0,80}['\"]w|git\s+apply")
 UB = re.compile(r"update_belief\s+(agent_\d+)\s+--note\s+(?P<q>['\"])(?P<note>.*?)(?P=q)(?=\s*(&&|;|\||\n|$))", re.S)
