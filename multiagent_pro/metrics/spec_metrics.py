@@ -381,9 +381,15 @@ def main():
           f"{d['agents']} | {d['commands']:,} | {d['resolved']}/{n} | {note} |")
     w("")
     w("Two runs are short of the full 34 and every rate below should be read with that in mind: "
-      "`broadcast · gpt6_sol_fb` is a 17-instance partial sweep, and `p2p guard-only (Oct)` lost "
-      "`ansible-e40889e7` to budget exhaustion ($13.45 against a $12.00 instance cap, three of "
-      "four agents already submitted), not to anything about the topology.")
+      "`broadcast · gpt6_sol_fb` is a 17-instance partial sweep, and `p2p guard-only (Oct)` is 33 "
+      "because `qutebrowser-f7753550` produced no patches at all (0 of 3), so it is absent from "
+      "that run's `eval_results.json` and skipped by the loader.")
+    w("")
+    w("Separately, `p2p SEALED` has all 34 but one of them, `ansible-e40889e7`, is a truncated "
+      "run rather than a fair trial: it stopped after round 6 of 10 on budget exhaustion "
+      "($13.45 against a $12.00 instance cap; three of four agents had already submitted) and "
+      "scores unresolved. It resolved in the October guard-only sweep for $6.55. See CHECKPOINT "
+      "§18.3.")
     w("")
 
     w("## What the tables say, in six lines")

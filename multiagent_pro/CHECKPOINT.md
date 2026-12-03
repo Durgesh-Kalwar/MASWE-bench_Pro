@@ -2625,6 +2625,37 @@ October guard-only P2P run: **29/33 → 31/33 sealed.** Gained `ansible-42355d18
 A +2 net on 33 paired instances is not significant on its own, but it does refute the obvious worry
 that removing peer sources would break coordination. Treat the direction as unestablished.
 
+**Amendment (2026-12-03): one of those two losses is not a loss to the seal.**
+`ansible-e40889e7` was truncated by the budget, not beaten by the isolation. From its
+`cost_stats.json` in the sealed run:
+
+```
+spent 13.45 / instance_budget 12.0   fraction_spent 1.1211
+stopped_for_budget: true             stopped_after_round: 6     (of 10)
+per_agent_budget 3.0 -> agent_1 3.08 | agent_2 8.01 | agent_3 1.06 | agent_4 1.31
+```
+
+Only 6 of 10 rounds ran. At the cut, `agent_1`, `agent_3` and `agent_4` had all exited
+`Submitted`; `agent_2` was still working, 2.7x over its own $3 cap, and its last observation was
+`100 passed in 2.98s`. The same instance ran to completion in the October guard-only sweep for
+$6.55 of its $12 and **resolved there**, so the sealed run's failure is attributable to a run that
+was cut short, not to the seal.
+
+That leaves exactly one instance — `qutebrowser-1943fa07` — lost to the seal itself. Excluding the
+truncated instance, the paired comparison is **28/32 guard-only → 31/32 sealed**. The direction is
+still unestablished on 32 instances, but the headline "two losses" overstates the cost: it is one
+loss and one budget overrun.
+
+Two related counting notes, so the denominators are not re-derived wrongly later:
+
+* The shared set is 33, not 34, because `qutebrowser-f7753550` produced **no patches at all** in
+  the October sweep (0 of 3) and is therefore absent from that run's `eval_results.json` and
+  skipped by upasana27's loader. It is *not* `ansible-e40889e7` that makes that run 33 — I
+  conflated the two on 2026-12-02 when first reporting the spec metrics. `f7753550` resolved in the
+  sealed run.
+* Raw cell totals are 29/33 (October guard-only) and 32/34 (sealed); the 31/33 and 31/32 figures
+  above are the paired subsets.
+
 Launched with `run_mini_seal_sharded.sh p2p 5`; shard 2 exhausted its monthly budget and was
 resumed with `resume_seal_shard.sh p2p 2 4`.
 
