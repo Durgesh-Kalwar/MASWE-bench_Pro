@@ -26,6 +26,15 @@ so what differs between communication harnesses is topology rather than tool-cal
 and because the injected turn is message_type "user", `last_n_observations` can never elide a
 peer's interface out of context the way it could when messages arrived as tool output.
 
+Message retention (default: ephemeral). A round notice is dropped at the next barrier --
+the notice about to be injected carries this round's mail, so every earlier one is stale by
+construction -- while an agent's OWN outgoing send survives one extra round, because the
+reply to a question asked in round N-1 only arrives at the start of round N. Published
+interfaces are exempt: the registry is re-rendered into every notice, so a contract stays in
+view as state while the chatter that carried it does not. `--keep-expired-messages` turns
+expiry off entirely and makes context cumulative; each run records which it used in
+<id>/run_policy.json.
+
 Communication harness (the study variable, chosen at gen_solver_config time and read here
 from <id>/comm_mode.json):
 
@@ -376,7 +385,8 @@ def build_notice(r, aid, delivered, beliefs, submitted_in, registry=()):
     return "".join(parts)
 
 
-def _notify_round(sc, r, aid, delivered, beliefs, submitted_in=None, registry=()):
+def _notify_round(sc, r, aid, delivered, beliefs, submitted_in=None, registry=(),
+                  keep_expired=False):
     """Push the round notice into the agent's model context, via whichever scaffold is in use.
 
     This IS the delivery mechanism -- under push there is no tool an agent could call to see
@@ -385,10 +395,16 @@ def _notify_round(sc, r, aid, delivered, beliefs, submitted_in=None, registry=()
 
     Expiry runs FIRST: last round's mail goes before this round's is injected. Best-effort --
     the round loop must never die over a prompt nicety.
+
+    `keep_expired` turns expiry off for the whole run, making context cumulative. It is a
+    whole-run setting, not a per-round one: the scaffolds track `_prev_round_start` inside
+    prune_expired, so skipping the call freezes that cursor and a mid-run toggle would then
+    measure the own-send grace period from the wrong round.
     """
-    dropped = sc.prune_expired()
-    if dropped:
-        print(f"    [{aid}] pruned {dropped} expired message entry(ies) from context")
+    if not keep_expired:
+        dropped = sc.prune_expired()
+        if dropped:
+            print(f"    [{aid}] pruned {dropped} expired message entry(ies) from context")
     if r == 0:
         return                    # round 1: empty board, nothing to deliver
     try:
@@ -450,7 +466,8 @@ def run_gold(inst_dir, spec):
 # agents mode (real LLM, round-based)
 # --------------------------------------------------------------------------- #
 def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=False,
-               stop_when_all_submitted=False, per_agent_cost_budget=0.0):
+               stop_when_all_submitted=False, per_agent_cost_budget=0.0,
+               keep_expired=False):
     import yaml
     sys.path.insert(0, str(Path(__file__).resolve().parent))     # for build_runtime_image
     sys.path.insert(0, str(REPO_DIR / "SWE-agent"))
@@ -471,6 +488,21 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
     scaffold_name = cell.get("scaffold", "swe-agent")
     print(f"  harness: {cell.get('mode', 'p2p')}"
           f"{' + beliefs' if beliefs_on else ''}  |  scaffold: {scaffold_name}")
+    print(f"  context retention: "
+          + ("CUMULATIVE (--keep-expired-messages: notices and own sends never expire)"
+             if keep_expired else "ephemeral (notices expire each round; own sends after two)"))
+
+    # Retention is a controlled variable, so the run folder has to state its own policy -- the
+    # comm bundle on disk records the harness, but nothing in the artifacts would otherwise say
+    # whether a cell was run cumulative or ephemeral, and the two are not comparable. Written
+    # before the first round so an aborted run is still self-describing.
+    (inst_dir / "run_policy.json").write_text(json.dumps({
+        "keep_expired_messages": bool(keep_expired),
+        "message_retention": "cumulative" if keep_expired else "ephemeral",
+        "rounds": rounds,
+        "steps_per_round": steps_per_round,
+        "per_agent_cost_budget": per_agent_cost_budget,
+    }, indent=2))
 
     if scaffold_name == "mini":
         from mini_scaffold import MiniScaffold as _Scaffold
@@ -537,7 +569,8 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
             sc.write_file(ROUND_FILE_IN_IMAGE, str(r + 1))
             mine = [m for m in deliveries if visible_to(m, aid)]
             beliefs = read_beliefs(sc, aid) if beliefs_on else {}
-            _notify_round(sc, r, aid, mine, beliefs, submitted_round.get(aid), registry)
+            _notify_round(sc, r, aid, mine, beliefs, submitted_round.get(aid), registry,
+                          keep_expired=keep_expired)
             if mine:
                 print(f"    [{aid}] delivered {len(mine)} message(s) from round {r}")
             round_steps = []
@@ -714,6 +747,16 @@ def main():
                          "which the budget runs out completes for every agent and overshoot "
                          "is bounded by one round. 0 (default) disables it. mini only -- see "
                          "things_to_fix E5 for the swe-agent side.")
+    ap.add_argument("--keep-expired-messages", action="store_true",
+                    help="(agents mode) Do NOT expire round notices and own-send receipts, "
+                         "making each agent's context CUMULATIVE: every round's mail, and a "
+                         "fresh copy of the whole interface registry, stay in context for the "
+                         "rest of the run. Off by default, which is the measured setting for "
+                         "every sweep so far -- retention is a controlled variable, so a cell "
+                         "run with this flag is not comparable to one run without it. Recorded "
+                         "in <id>/run_policy.json. Note the registry is re-rendered into every "
+                         "notice precisely because notices are ephemeral, so with this flag an "
+                         "N-round run ends holding up to N copies of it; budget accordingly.")
     ap.add_argument("--prefix", default="multiagent")
     ap.add_argument("--grade", action="store_true", help="Run the Pro evaluator after merge")
     ap.add_argument("--dockerhub_username", default="jefzda")
@@ -765,7 +808,8 @@ def main():
         else:
             run_agents(inst_dir, spec, args.rounds, args.steps_per_round,
                        dump_context_enabled=args.dump_context,
-                       per_agent_cost_budget=args.per_agent_cost_budget)
+                       per_agent_cost_budget=args.per_agent_cost_budget,
+                       keep_expired=args.keep_expired_messages)
         solved.append(inst_dir)
 
     # Outside the loop: one merge covering every instance, then one grading pass.
