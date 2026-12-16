@@ -429,7 +429,7 @@ _MINI_BELIEF_DOC = ("  update_belief <agent_id> --note '<text>'\n"
 
 def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_base,
                       call_limit, submit_gate, comm_mode, beliefs, rounds, steps_per_round,
-                      reasoning_effort=None):
+                      reasoning_effort=None, request_timeout=None):
     """mini-swe-agent config for one agent.
 
     Carries the three fixes the Pro images need, each of which is a silent failure otherwise:
@@ -467,6 +467,12 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
         model_cfg["model_kwargs"]["reasoning_effort"] = reasoning_effort
         model_cfg["model_kwargs"].setdefault("allowed_openai_params", []).append(
             "reasoning_effort")
+    if request_timeout:
+        # mini passes no timeout of its own, so a slow endpoint hits the client default, fails,
+        # and is RETRIED FROM SCRATCH (APITimeoutError is not in mini's no-retry list) -- each
+        # retry regenerating the same output, so a call that needs 13 minutes never completes.
+        # litellm honours `timeout` through drop_params (verified: a 1s cap fails at 1.4s).
+        model_cfg["model_kwargs"]["timeout"] = request_timeout
     return {
         "environment": {
             "environment_class": "mini_scaffold.ScopedDockerEnvironment",
@@ -530,7 +536,7 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
 def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=None,
              call_limit=0, submit_gate=False, last_n_observations=6, comm_mode="p2p",
              beliefs=False, scaffold="swe-agent", rounds=10, steps_per_round=6,
-             reasoning_effort=None):
+             reasoning_effort=None, request_timeout=None):
     spec = json.loads((inst_dir / "spec.json").read_text())
     inst_id = spec["instance_id"]
 
@@ -559,7 +565,8 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                                     call_limit=call_limit, submit_gate=submit_gate,
                                     comm_mode=comm_mode, beliefs=beliefs,
                                     rounds=rounds, steps_per_round=steps_per_round,
-                                    reasoning_effort=reasoning_effort)
+                                    reasoning_effort=reasoning_effort,
+                                    request_timeout=request_timeout)
             out = inst_dir / agent["id"] / "mini.yaml"
         else:
             cfg = build_agent_config(spec, agent, inst_dir, model=model,
@@ -613,6 +620,11 @@ def main():
                          "not necessarily so -- the ASU gateway accepts arbitrary unknown "
                          "params without error, and on qwen3-235b-a22b high/low/unset differ "
                          "by less than the backend's own nondeterminism at temperature 0.")
+    ap.add_argument("--request-timeout", type=float, default=None,
+                    help="Per-request model timeout in seconds (mini scaffold only). Unset, the "
+                         "client default applies and a call slower than it is retried from "
+                         "scratch until mini's 10 attempts run out. Measured on qwen3-235b-a22b "
+                         "(ASU RC, ~20 tok/s): ~80s per step with thinking off, ~760s with it on.")
     ap.add_argument("--per-instance-call-limit", type=int, default=0,
                     help="Hard cap on API calls per agent, independent of $ cost. Extra safety "
                          "net alongside per-instance-cost-limit.")
@@ -680,7 +692,8 @@ def main():
                                   comm_mode=args.comm_mode, beliefs=args.beliefs,
                                  scaffold=args.scaffold,
                                  rounds=args.rounds, steps_per_round=args.steps_per_round,
-                                 reasoning_effort=args.reasoning_effort)
+                                 reasoning_effort=args.reasoning_effort,
+                                 request_timeout=args.request_timeout)
         cell = args.comm_mode + (" + beliefs" if args.beliefs else "")
         print(f"{d.name}: image={image}  harness={cell}  ->  {len(written)} solver config(s)")
 
