@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# SMOKE TEST (5 instances): verifies the two new context-retention flags on a live run.
+# SMOKE TEST (5 instances): verifies cumulative context retention on a live run.
 #
 #   --keep-expired-messages   context is CUMULATIVE: round notices and own-send receipts never
 #                             expire, so every round's mail stays in context for the rest of
 #                             the run (default: the notice is dropped at the next barrier).
-#   --registry-on-change      the interface registry is reprinted in full only in rounds where
-#                             it actually changed; otherwise a one-line pointer back to the
-#                             round that last carried it. REQUIRES the flag above -- the
-#                             pointer names a block that must still be in context.
+# The interface registry is reprinted in full in every round's notice. The finished run in ROOT
+# (2026-12-15) predates this: it used --registry-on-change, since removed, so its notices carry
+# "unchanged since round N" pointers. Point ROOT elsewhere before rerunning, or it is overwritten.
 #
-# Both land in <id>/run_policy.json, so the run folder states its own policy.
+# The policy lands in <id>/run_policy.json, so the run folder states it itself.
 #
 # Model: qwen3-235b-a22b on ASU Research Computing, served as qwen3-235b-a22b-thinking-2507
 # (vllm 0.26.0, tp4). NOT the CreateAI gateway -- that endpoint has no Qwen chat model.
@@ -77,7 +76,7 @@ done
 
 mkdir -p "$ROOT/logs"
 echo "START $(date -Is)  instances=${#INSTANCES[@]} rounds=$ROUNDS steps=$STEPS \
-model=qwen3-235b-a22b thinking=off harness=p2p retention=cumulative registry=on_change \
+model=qwen3-235b-a22b thinking=off harness=p2p retention=cumulative registry=every_round \
 budget=none(no cost reported by endpoint)" > "$ROOT/progress.txt"
 
 # --rounds/--steps here are written into the PROMPT TEXT; they must match what orchestrate
@@ -92,7 +91,7 @@ budget=none(no cost reported by endpoint)" > "$ROOT/progress.txt"
       --rounds "$ROUNDS" --steps-per-round "$STEPS" \
   && python3 multiagent_pro/aci/orchestrate.py --mode agents --output "$ROOT" \
       --instances "${INSTANCES[@]}" --rounds "$ROUNDS" --steps-per-round "$STEPS" \
-      --keep-expired-messages --registry-on-change --dump-context --grade
+      --keep-expired-messages --dump-context --grade
 } 2>&1 | tee "$ROOT/logs/smoke5.log"
 RC=${PIPESTATUS[0]}
 echo "DONE $(date -Is) rc=$RC" >> "$ROOT/progress.txt"

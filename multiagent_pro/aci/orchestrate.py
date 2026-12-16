@@ -32,9 +32,8 @@ construction -- while an agent's OWN outgoing send survives one extra round, bec
 reply to a question asked in round N-1 only arrives at the start of round N. Published
 interfaces are exempt: the registry is re-rendered into every notice, so a contract stays in
 view as state while the chatter that carried it does not. `--keep-expired-messages` turns
-expiry off entirely and makes context cumulative; `--registry-on-change` (which requires it)
-then reprints the registry only in rounds where it changed, pointing back to the last full
-copy otherwise. Each run records both in <id>/run_policy.json.
+expiry off entirely and makes context cumulative; each run records which it used in
+<id>/run_policy.json.
 
 Communication harness (the study variable, chosen at gen_solver_config time and read here
 from <id>/comm_mode.json):
@@ -325,22 +324,8 @@ tool to fetch them, and nothing here will be shown to you twice):
 
 NOTICE_REGISTRY = """
 Interface contracts currently published — these are the EXACT names to code against, and the
-exact names you are on the hook for. {reprint_rule}
+exact names you are on the hook for. They stay listed here every round:
 {registry}
-"""
-
-# Which promise the registry header makes about itself. The default must stay byte-identical
-# to the pre-on-change wording: every sweep so far ran with it, and prompt_templates.md
-# records it.
-REPRINT_EVERY_ROUND = "They stay listed here every round:"
-REPRINT_ON_CHANGE = "The full list is reprinted here whenever it changes:"
-
-# Stands in for an unchanged registry under --registry-on-change. Safe ONLY while context is
-# cumulative: it points at a block that has to still BE there. See build_notice.
-NOTICE_REGISTRY_UNCHANGED = """
-Interface contracts: unchanged since round {since}. The full list is in the round {since}
-notice above, and those are still the EXACT names to code against and the exact names you are
-on the hook for.
 """
 
 NOTICE_BELIEFS = """
@@ -373,8 +358,7 @@ taking turns. Decide from what is above:
 # own outgoing message. Both are EPHEMERAL: visible for the round they belong to, gone
 # afterwards. Published interfaces are exempt -- the registry reprints them every round, so
 # a contract survives while the chatter that carried it does not.
-def build_notice(r, aid, delivered, beliefs, submitted_in, registry=(), *,
-                 registry_unchanged_since=None, registry_on_change=False):
+def build_notice(r, aid, delivered, beliefs, submitted_in, registry=()):
     """The whole of what an agent is told at the start of a round: the standing interface
     contracts, its new mail, its private notes, and what to do next. This IS the delivery
     mechanism -- under push there is no tool an agent could call to see any of it.
@@ -383,22 +367,10 @@ def build_notice(r, aid, delivered, beliefs, submitted_in, registry=(), *,
     deliberate: a contract is state, a message is an event. An interface still arrives as a
     normal message the round it is published, so the transcript keeps showing WHEN each
     contract appeared -- the registry is what keeps it in view afterwards.
-
-    `registry_unchanged_since` replaces the full list with a pointer back to the round that
-    last carried it. That is only sound while context is CUMULATIVE: the pointer refers to a
-    block that must still be in context, and under the default retention it would not be --
-    the notice holding it is dropped at the very next barrier. The caller is responsible for
-    that precondition (main() refuses --registry-on-change without --keep-expired-messages);
-    a changed registry always reprints in full, so the most recent block in context is always
-    the complete current truth rather than a delta to be reassembled.
     """
     parts = [NOTICE_HEAD.format(n=r + 1)]
-    if registry and registry_unchanged_since:
-        parts.append(NOTICE_REGISTRY_UNCHANGED.format(since=registry_unchanged_since))
-    elif registry:
-        parts.append(NOTICE_REGISTRY.format(
-            registry=render_registry(registry, aid),
-            reprint_rule=REPRINT_ON_CHANGE if registry_on_change else REPRINT_EVERY_ROUND))
+    if registry:
+        parts.append(NOTICE_REGISTRY.format(registry=render_registry(registry, aid)))
     if delivered:
         parts.append(NOTICE_DELIVERED.format(prev=r,
                                              delivered=render_messages(delivered, aid)))
@@ -414,7 +386,7 @@ def build_notice(r, aid, delivered, beliefs, submitted_in, registry=(), *,
 
 
 def _notify_round(sc, r, aid, delivered, beliefs, submitted_in=None, registry=(),
-                  keep_expired=False, registry_on_change=False, shown_registry=None):
+                  keep_expired=False):
     """Push the round notice into the agent's model context, via whichever scaffold is in use.
 
     This IS the delivery mechanism -- under push there is no tool an agent could call to see
@@ -428,14 +400,6 @@ def _notify_round(sc, r, aid, delivered, beliefs, submitted_in=None, registry=()
     whole-run setting, not a per-round one: the scaffolds track `_prev_round_start` inside
     prune_expired, so skipping the call freezes that cursor and a mid-run toggle would then
     measure the own-send grace period from the wrong round.
-
-    `registry_on_change` collapses an unchanged registry to a pointer (see build_notice).
-    `shown_registry` is the per-agent memory that makes that possible: aid -> (rendered
-    block, the round whose notice carried it). It is updated only AFTER a successful inject,
-    so a notice that failed to land never leaves a pointer behind referring to a block no
-    agent ever saw. Comparison is on the RENDERED block rather than the entry list because
-    render_registry stamps "<- yours" on the reader's own contracts -- two agents are shown
-    different text for identical state, so a shared key would be wrong for one of them.
     """
     if not keep_expired:
         dropped = sc.prune_expired()
@@ -443,21 +407,10 @@ def _notify_round(sc, r, aid, delivered, beliefs, submitted_in=None, registry=()
             print(f"    [{aid}] pruned {dropped} expired message entry(ies) from context")
     if r == 0:
         return                    # round 1: empty board, nothing to deliver
-
-    shown = shown_registry if shown_registry is not None else {}
-    block = render_registry(registry, aid) if registry else ""
-    last_block, last_round = shown.get(aid, (None, None))
-    unchanged_since = last_round if (registry_on_change and block
-                                     and block == last_block) else None
     try:
-        sc.inject(build_notice(r, aid, delivered, beliefs, submitted_in, registry,
-                               registry_unchanged_since=unchanged_since,
-                               registry_on_change=registry_on_change))
+        sc.inject(build_notice(r, aid, delivered, beliefs, submitted_in, registry))
     except Exception as e:
         print(f"    (round notice skipped: {type(e).__name__}: {e})")
-        return
-    if block and not unchanged_since:
-        shown[aid] = (block, r + 1)
 
 
 def read_beliefs(sc, aid):
@@ -514,7 +467,7 @@ def run_gold(inst_dir, spec):
 # --------------------------------------------------------------------------- #
 def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=False,
                stop_when_all_submitted=False, per_agent_cost_budget=0.0,
-               keep_expired=False, registry_on_change=False):
+               keep_expired=False):
     import yaml
     sys.path.insert(0, str(Path(__file__).resolve().parent))     # for build_runtime_image
     sys.path.insert(0, str(REPO_DIR / "SWE-agent"))
@@ -537,9 +490,7 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
           f"{' + beliefs' if beliefs_on else ''}  |  scaffold: {scaffold_name}")
     print(f"  context retention: "
           + ("CUMULATIVE (--keep-expired-messages: notices and own sends never expire)"
-             if keep_expired else "ephemeral (notices expire each round; own sends after two)")
-          + ("  |  registry: reprinted only when it changes" if registry_on_change
-             else "  |  registry: reprinted every round"))
+             if keep_expired else "ephemeral (notices expire each round; own sends after two)"))
 
     # Retention is a controlled variable, so the run folder has to state its own policy -- the
     # comm bundle on disk records the harness, but nothing in the artifacts would otherwise say
@@ -548,7 +499,6 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
     (inst_dir / "run_policy.json").write_text(json.dumps({
         "keep_expired_messages": bool(keep_expired),
         "message_retention": "cumulative" if keep_expired else "ephemeral",
-        "registry_mode": "on_change" if registry_on_change else "every_round",
         "rounds": rounds,
         "steps_per_round": steps_per_round,
         "per_agent_cost_budget": per_agent_cost_budget,
@@ -599,9 +549,6 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
     # is delivered exactly once to every eligible recipient and no read cursor is needed.
     deliveries = []
     submitted_round = {}              # aid -> round it FIRST submitted in (for the notice)
-    # aid -> (rendered registry block, round whose notice carried it). Only consulted under
-    # --registry-on-change; kept unconditionally so the two modes share one code path.
-    shown_registry = {}
     stats = []                        # per agent per round -> comm_stats.json
     for r in range(rounds):
         print(f"  -- round {r + 1}/{rounds} --")
@@ -623,9 +570,7 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
             mine = [m for m in deliveries if visible_to(m, aid)]
             beliefs = read_beliefs(sc, aid) if beliefs_on else {}
             _notify_round(sc, r, aid, mine, beliefs, submitted_round.get(aid), registry,
-                          keep_expired=keep_expired,
-                          registry_on_change=registry_on_change,
-                          shown_registry=shown_registry)
+                          keep_expired=keep_expired)
             if mine:
                 print(f"    [{aid}] delivered {len(mine)} message(s) from round {r}")
             round_steps = []
@@ -812,16 +757,6 @@ def main():
                          "in <id>/run_policy.json. Note the registry is re-rendered into every "
                          "notice precisely because notices are ephemeral, so with this flag an "
                          "N-round run ends holding up to N copies of it; budget accordingly.")
-    ap.add_argument("--registry-on-change", action="store_true",
-                    help="(agents mode) Reprint the interface registry only in the rounds "
-                         "where it actually changed; otherwise emit a one-line pointer back "
-                         "to the round that last carried it. Requires "
-                         "--keep-expired-messages: the pointer refers to a block that must "
-                         "still be in context, and under the default retention that notice "
-                         "is dropped at the very next barrier, so this would remove the "
-                         "contracts from context rather than merely stop repeating them "
-                         "(the failure CHECKPOINT 9.4 recorded). Recorded in "
-                         "<id>/run_policy.json.")
     ap.add_argument("--prefix", default="multiagent")
     ap.add_argument("--grade", action="store_true", help="Run the Pro evaluator after merge")
     ap.add_argument("--dockerhub_username", default="jefzda")
@@ -833,16 +768,6 @@ def main():
                          "chars, messages). Off by default: it writes the whole conversation "
                          "once per step, so the file grows quadratically over a run.")
     args = ap.parse_args()
-
-    # Refused rather than silently implied: on-change reprinting is only sound while context
-    # is cumulative, and inferring the retention policy from a presentation flag would change
-    # the study variable behind the experimenter's back.
-    if args.registry_on_change and not args.keep_expired_messages:
-        raise SystemExit(
-            "--registry-on-change requires --keep-expired-messages. Without cumulative "
-            "context the pointer it emits refers to a notice that has already been pruned, "
-            "so unchanged contracts would leave context entirely instead of just not "
-            "repeating. Pass both, or neither.")
 
     root = Path(args.output)
     inst_dirs = ([root / i for i in args.instances] if args.instances
@@ -884,8 +809,7 @@ def main():
             run_agents(inst_dir, spec, args.rounds, args.steps_per_round,
                        dump_context_enabled=args.dump_context,
                        per_agent_cost_budget=args.per_agent_cost_budget,
-                       keep_expired=args.keep_expired_messages,
-                       registry_on_change=args.registry_on_change)
+                       keep_expired=args.keep_expired_messages)
         solved.append(inst_dir)
 
     # Outside the loop: one merge covering every instance, then one grading pass.
