@@ -3,12 +3,17 @@
 # Same five instances, rounds, steps and flags as run_mini_smoke5_qwen_cumulative.sh (see there
 # for the rationale); differs in model, --reasoning-effort high, and container lifetime.
 #
-#   run_mini_smoke5_deepseek_cumulative.sh          full: 5 instances x 10 rounds, graded
+#   run_mini_smoke5_deepseek_cumulative.sh          full: 5 instances x 10 rounds, graded.
+#                                                   Instances run IN PARALLEL, one orchestrate
+#                                                   process and log each (logs/<instance>.log).
+#                                                   The model is slow (~160s/step in the trial)
+#                                                   but five concurrent requests measured no
+#                                                   slower than one.
 #   run_mini_smoke5_deepseek_cumulative.sh trial    1 instance x 2 rounds, not graded, in a
 #                                                   folder the dashboard does not pick up
 #
-# Container lifetime: mini starts containers with `sleep 2h`. Measured steps take 28-167s, so one
-# instance can outlive that; the generated mini.yaml files are patched to 8h before the run.
+# Container lifetime: mini starts containers with `sleep 2h`. At ~180s/step, 180 steps take 9h, so
+# the generated mini.yaml files are patched to 24h before the run.
 # No cost budget: the endpoint reports energy, not cost. Refuses to run if ROOT already exists.
 set -u
 REPO=/home/asurite.ad.asu.edu/dkalwar/MASWE-bench_Pro
@@ -24,10 +29,10 @@ INSTANCES=(
 STEPS=6
 if [ "${1:-}" = trial ]; then
   ROOT=$H50/_smoke_deepseek_trial/p2p/mini_swe_agent/deepseek_v4_1_flash
-  INSTANCES=("${INSTANCES[0]}"); ROUNDS=2; GRADE=()
+  INSTANCES=("${INSTANCES[0]}"); ROUNDS=2; GRADE=0
 else
   ROOT=$H50/p2p_cumulative_smoke_v2/mini_swe_agent/deepseek_v4_1_flash
-  ROUNDS=10; GRADE=(--grade)
+  ROUNDS=10; GRADE=1
 fi
 cd "$REPO" || exit 1
 [ -e "$ROOT" ] && { echo "ROOT already exists, refusing to overwrite: $ROOT"; exit 1; }
@@ -60,16 +65,36 @@ model=deepseek-v4-1-flash effort=high harness=p2p retention=cumulative registry=
       --price-per-million-tokens 0.0 --output-price-per-million-tokens 0.0 \
       --context-window 131072 --per-instance-cost-limit 2.0 \
       --rounds "$ROUNDS" --steps-per-round "$STEPS" --keep-expired-messages \
-  && python3 - "$ROOT" <<'PY' \
-  && python3 multiagent_pro/aci/orchestrate.py --mode agents --output "$ROOT" \
-      --instances "${INSTANCES[@]}" --rounds "$ROUNDS" --steps-per-round "$STEPS" \
-      --keep-expired-messages --dump-context "${GRADE[@]}"
+  && python3 - "$ROOT" <<'PY'
 import sys, pathlib, yaml
 for f in pathlib.Path(sys.argv[1]).glob("instance_*/agent_*/mini.yaml"):
-    c = yaml.safe_load(f.read_text()); c["environment"]["container_timeout"] = "8h"
+    c = yaml.safe_load(f.read_text()); c["environment"]["container_timeout"] = "24h"
     f.write_text(yaml.safe_dump(c, sort_keys=False, width=100))
 PY
-} 2>&1 | tee "$ROOT/logs/smoke5.log"
+} 2>&1 | tee "$ROOT/logs/generate.log"
 RC=${PIPESTATUS[0]}
+if [ "$RC" -eq 0 ]; then
+  PIDS=()
+  for INST in "${INSTANCES[@]}"; do
+    python3 multiagent_pro/aci/orchestrate.py --mode agents --output "$ROOT" \
+      --instances "$INST" --rounds "$ROUNDS" --steps-per-round "$STEPS" \
+      --keep-expired-messages --dump-context > "$ROOT/logs/$INST.log" 2>&1 &
+    PIDS+=($!); sleep 5
+  done
+  for i in "${!PIDS[@]}"; do
+    wait "${PIDS[$i]}"; rc=$?; [ $rc -ne 0 ] && RC=$rc
+    echo "INSTANCE $(date -Is) rc=$rc ${INSTANCES[$i]}" | tee -a "$ROOT/progress.txt"
+  done
+  # Each process above also merged, and patches.json is rewritten on every merge, so it holds
+  # one instance at this point. Merge all of them once here, then grade.
+  python3 - "$ROOT" "$GRADE" "${INSTANCES[@]}" <<'PY' 2>&1 | tee "$ROOT/logs/grade.log"
+import sys, pathlib
+sys.path.insert(0, "multiagent_pro/aci")
+import orchestrate as o
+root = pathlib.Path(sys.argv[1])
+o.merge_and_grade([root / i for i in sys.argv[3:]], root, "multiagent", sys.argv[2] == "1", "jefzda")
+PY
+  g=${PIPESTATUS[0]}; [ "$g" -ne 0 ] && RC=$g
+fi
 echo "DONE $(date -Is) rc=$RC" >> "$ROOT/progress.txt"
 exit $RC
