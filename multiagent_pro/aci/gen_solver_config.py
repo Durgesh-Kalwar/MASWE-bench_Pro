@@ -428,7 +428,8 @@ _MINI_BELIEF_DOC = ("  update_belief <agent_id> --note '<text>'\n"
 
 
 def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_base,
-                      call_limit, submit_gate, comm_mode, beliefs, rounds, steps_per_round):
+                      call_limit, submit_gate, comm_mode, beliefs, rounds, steps_per_round,
+                      reasoning_effort=None):
     """mini-swe-agent config for one agent.
 
     Carries the three fixes the Pro images need, each of which is a silent failure otherwise:
@@ -455,6 +456,17 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
                                                        "drop_params": True}}
     if api_base:
         model_cfg["model_kwargs"]["api_base"] = api_base
+    if reasoning_effort:
+        # `drop_params: True` above makes litellm DISCARD any param it does not consider
+        # supported for the target model, silently and client-side. For a gateway model
+        # (openai/<name> against --api-base) litellm has no model_info, so reasoning_effort is
+        # not in get_supported_openai_params() and would never reach the wire -- the config
+        # would read as if effort were set while every request went out without it. Naming it
+        # in allowed_openai_params forces it through without turning drop_params off, which
+        # would instead raise UnsupportedParamsError on this and every other such param.
+        model_cfg["model_kwargs"]["reasoning_effort"] = reasoning_effort
+        model_cfg["model_kwargs"].setdefault("allowed_openai_params", []).append(
+            "reasoning_effort")
     return {
         "environment": {
             "environment_class": "mini_scaffold.ScopedDockerEnvironment",
@@ -517,7 +529,8 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
 
 def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=None,
              call_limit=0, submit_gate=False, last_n_observations=6, comm_mode="p2p",
-             beliefs=False, scaffold="swe-agent", rounds=10, steps_per_round=6):
+             beliefs=False, scaffold="swe-agent", rounds=10, steps_per_round=6,
+             reasoning_effort=None):
     spec = json.loads((inst_dir / "spec.json").read_text())
     inst_id = spec["instance_id"]
 
@@ -545,7 +558,8 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                                     comm_bundle=comm_bundle, api_base=api_base,
                                     call_limit=call_limit, submit_gate=submit_gate,
                                     comm_mode=comm_mode, beliefs=beliefs,
-                                    rounds=rounds, steps_per_round=steps_per_round)
+                                    rounds=rounds, steps_per_round=steps_per_round,
+                                    reasoning_effort=reasoning_effort)
             out = inst_dir / agent["id"] / "mini.yaml"
         else:
             cfg = build_agent_config(spec, agent, inst_dir, model=model,
@@ -590,6 +604,15 @@ def main():
     ap.add_argument("--context-window", type=int, default=None,
                     help="Context window (tokens) for an unregistered --model. Only needed once "
                          "per model name; paired with --price-per-million-tokens.")
+    ap.add_argument("--reasoning-effort", default=None,
+                    choices=("minimal", "low", "medium", "high"),
+                    help="Pass reasoning_effort to the model. mini scaffold only. Forced past "
+                         "drop_params via allowed_openai_params, since litellm reports it "
+                         "unsupported for gateway models and would otherwise drop it silently. "
+                         "NOTE: that it is SENT is verified; that the provider HONOURS it is "
+                         "not necessarily so -- the ASU gateway accepts arbitrary unknown "
+                         "params without error, and on qwen3-235b-a22b high/low/unset differ "
+                         "by less than the backend's own nondeterminism at temperature 0.")
     ap.add_argument("--per-instance-call-limit", type=int, default=0,
                     help="Hard cap on API calls per agent, independent of $ cost. Extra safety "
                          "net alongside per-instance-cost-limit.")
@@ -656,7 +679,8 @@ def main():
                                   last_n_observations=args.last_n_observations,
                                   comm_mode=args.comm_mode, beliefs=args.beliefs,
                                  scaffold=args.scaffold,
-                                 rounds=args.rounds, steps_per_round=args.steps_per_round)
+                                 rounds=args.rounds, steps_per_round=args.steps_per_round,
+                                 reasoning_effort=args.reasoning_effort)
         cell = args.comm_mode + (" + beliefs" if args.beliefs else "")
         print(f"{d.name}: image={image}  harness={cell}  ->  {len(written)} solver config(s)")
 
