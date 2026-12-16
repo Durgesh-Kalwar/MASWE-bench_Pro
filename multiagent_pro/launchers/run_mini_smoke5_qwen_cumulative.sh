@@ -4,9 +4,10 @@
 #   --keep-expired-messages   context is CUMULATIVE: round notices and own-send receipts never
 #                             expire, so every round's mail stays in context for the rest of
 #                             the run (default: the notice is dropped at the next barrier).
-# The interface registry is reprinted in full in every round's notice. The finished run in ROOT
-# (2026-12-15) predates this: it used --registry-on-change, since removed, so its notices carry
-# "unchanged since round N" pointers. Point ROOT elsewhere before rerunning, or it is overwritten.
+# The interface registry is reprinted in full in every round's notice. The first run
+# (2026-12-15, in p2p_cumulative_smoke/) predates this: it used --registry-on-change, since
+# removed, and its prompt still said messages do not persist. This one writes to a _v2 folder.
+# Rerunning DELETES each instance folder under ROOT first, so change ROOT to keep a finished run.
 #
 # The policy lands in <id>/run_policy.json, so the run folder states it itself.
 #
@@ -22,8 +23,8 @@
 # --request-timeout 900 is ~10x the measured no-thinking step. Without an explicit timeout a
 # slow call hits the client default and mini retries it from scratch (up to 10 times).
 #
-# Expect ~20 hours: up to 5 x 3 agents x 10 rounds x 6 steps = 900 sequential calls at ~80s.
-# Agents that submit early or no_op take fewer steps, so it will probably finish sooner.
+# The first run took about 1.5 hours (382 steps). The ceiling is 5 x 3 agents x 10 rounds x
+# 6 steps = 900 sequential calls, but agents that submit early take far fewer.
 #
 # NO COST BUDGET, deliberately. This endpoint reports co2_g and energy_wh instead of a cost,
 # so cost_stats.json records budget_enforceable: false and the pooled gate could never fire --
@@ -42,7 +43,7 @@ SRC=$REPO/multiagent_pro_bench34_noreq
 # Path shape matters: dashboard/build_dashboard.py::find_cells discovers cells at EXACTLY
 # <root>/<harness>/<scaffold>/<model>/instance_* -- three levels under harness50. A deeper
 # path is silently invisible to it, so the harness name carries the cell identity here.
-ROOT=/media/data/dkalwar/harness50/p2p_cumulative_smoke/mini_swe_agent/qwen3_235b
+ROOT=/media/data/dkalwar/harness50/p2p_cumulative_smoke_v2/mini_swe_agent/qwen3_235b
 ROUNDS=10
 STEPS=6
 cd "$REPO" || exit 1
