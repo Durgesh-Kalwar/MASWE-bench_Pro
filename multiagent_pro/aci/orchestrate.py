@@ -465,6 +465,30 @@ def run_gold(inst_dir, spec):
 # --------------------------------------------------------------------------- #
 # agents mode (real LLM, round-based)
 # --------------------------------------------------------------------------- #
+def check_retention(inst_dirs, keep_expired):
+    """Refuse to run if the prompt describes a different message retention than this run uses.
+
+    The prompt is baked in by gen_solver_config.py, the pruning happens here, so one flag lives
+    in two commands. Checked for every instance before the first one starts. Folders generated
+    before the field existed carry the ephemeral wording, hence the default.
+    """
+    want = "cumulative" if keep_expired else "ephemeral"
+    bad = []
+    for d in inst_dirs:
+        try:
+            got = json.loads((d / "comm_mode.json").read_text()).get(
+                "message_retention", "ephemeral")
+        except FileNotFoundError:
+            got = "ephemeral"
+        if got != want:
+            bad.append(f"  {d.name}: prompt says {got}")
+    if bad:
+        raise SystemExit(
+            f"Message retention mismatch: this run is {want}, but\n" + "\n".join(bad)
+            + "\nPass --keep-expired-messages to both gen_solver_config.py and orchestrate.py, "
+              "or to neither, and regenerate the configs.")
+
+
 def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=False,
                stop_when_all_submitted=False, per_agent_cost_budget=0.0,
                keep_expired=False):
@@ -754,7 +778,8 @@ def main():
                          "rest of the run. Off by default, which is the measured setting for "
                          "every sweep so far -- retention is a controlled variable, so a cell "
                          "run with this flag is not comparable to one run without it. Recorded "
-                         "in <id>/run_policy.json. Note the registry is re-rendered into every "
+                         "in <id>/run_policy.json. Must also be passed to gen_solver_config.py, "
+                         "which words the prompt to match; a mismatch is refused. Note the registry is re-rendered into every "
                          "notice precisely because notices are ephemeral, so with this flag an "
                          "N-round run ends holding up to N copies of it; budget accordingly.")
     ap.add_argument("--prefix", default="multiagent")
@@ -774,6 +799,9 @@ def main():
                  else [p for p in root.iterdir() if (p / "spec.json").exists()])
     if not inst_dirs:
         raise SystemExit(f"No <id>/spec.json under {root}/. Build + gen_solver_config first.")
+
+    if args.mode == "agents":
+        check_retention(inst_dirs, args.keep_expired_messages)
 
     import yaml
     sys.path.insert(0, str(REPO_DIR / "helper_code"))

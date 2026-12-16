@@ -59,7 +59,7 @@ def collect() -> dict:
     P["mini_comm_docs_bcast"] = g._MINI_COMM_DOCS["broadcast"]
     P["mini_system_p2p_bel"] = g.MINI_SYSTEM.format(
         coord=g.COORD_P2P + g.COORD_BELIEFS, comm_docs=P["mini_comm_docs_p2p"],
-        rounds=10, steps=6)
+        rounds=10, steps=6, retention=g.RETENTION_EPHEMERAL_MINI)
     P["mini_instance"] = g.MINI_INSTANCE
     # The superseded v1 prompt, frozen in the repo rather than recovered from a run: every
     # mini multi-agent result up to and including harness50 was produced with it, so it has to

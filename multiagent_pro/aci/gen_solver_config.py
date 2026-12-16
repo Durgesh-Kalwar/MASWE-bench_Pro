@@ -83,6 +83,23 @@ peer ever sees your notes, and they are shown back to you at the start of every 
 them current and use them to decide whom to ask for what.
 """
 
+# What the prompt tells an agent about how long messages stay in its context. It has to match
+# what orchestrate.py does at run time (--keep-expired-messages), so the choice is recorded in
+# comm_mode.json and orchestrate.py refuses a mismatch. The ephemeral wordings are the text every
+# earlier sweep ran with; keep them byte-identical or new default runs stop being comparable.
+RETENTION_EPHEMERAL_SWE = """\
+Messages are not — they arrive once at the beginning of the round
+and then they are gone."""
+
+RETENTION_EPHEMERAL_MINI = (
+    "However, messages don’t persist. They arrive once and are then gone from subsequent rounds.")
+
+# Last sentence: a superseded signature stays visible in an earlier notice once nothing expires.
+RETENTION_CUMULATIVE = (
+    "Messages also persist. Each one is delivered once, at the beginning of a round, and then "
+    "stays in your context for the rest of the run. If an interface appears with different "
+    "signatures in different rounds, the most recent one is current.")
+
 SYSTEM_PROMPT = """\
 You are one of several software-engineering agents fixing the same GitHub issue in a shared
 repository. You own one file in the repository and you may read and edit anything in this file.
@@ -105,8 +122,7 @@ the same way.
 When you write a name a peer must call — a function, class, or signature — announce it with
 `publish_interface`, using the exact name you actually wrote. Publishing a name you have not
 written is refused by the tool. Published interfaces persist and are reprinted to everyone at
-the start of every round. Messages are not — they arrive once at the beginning of the round
-and then they are gone.
+the start of every round. {retention}
 
 Your team has {rounds} rounds to fix the issue. You can submit your patch multiple times. Your
 patch as it stands at the end of the final round is what gets graded to resolve the issue.
@@ -122,7 +138,8 @@ You are working in the repository checked out at {{working_dir}}.
 """
 
 def system_template(scope_mode: str, comm_mode: str, beliefs: bool,
-                    rounds: int = 10, steps_per_round: int = 6) -> str:
+                    rounds: int = 10, steps_per_round: int = 6,
+                    keep_expired: bool = False) -> str:
     """The flat system prompt with this cell's coordination paragraph spliced in.
 
     Substitution is by `str.replace`, never `str.format`: the prompt also carries the jinja
@@ -134,6 +151,8 @@ def system_template(scope_mode: str, comm_mode: str, beliefs: bool,
         coord += COORD_BELIEFS
     return (SYSTEM_PROMPT
             .replace("{coord}", coord)
+            .replace("{retention}",
+                     RETENTION_CUMULATIVE if keep_expired else RETENTION_EPHEMERAL_SWE)
             .replace("{rounds}", str(rounds))
             .replace("{steps}", str(steps_per_round)))
 
@@ -183,7 +202,7 @@ def materialize_comm_bundle(inst_dir: Path, *, comm_mode: str, beliefs: bool) ->
 def build_agent_config(spec, agent, inst_dir, *, model, cost_limit, roster, comm_bundle,
                       rounds=10, steps_per_round=6,
                        api_base=None, call_limit=0, submit_gate=False, last_n_observations=6,
-                       comm_mode="p2p", beliefs=False):
+                       comm_mode="p2p", beliefs=False, keep_expired=False):
     inst_id = spec["instance_id"]
     aid = agent["id"]
     scope_mode = agent.get("scope_mode", "allow")
@@ -227,7 +246,7 @@ def build_agent_config(spec, agent, inst_dir, *, model, cost_limit, roster, comm
             "model": model_cfg,
             "templates": {
                 "system_template": system_template(scope_mode, comm_mode, beliefs,
-                                                   rounds, steps_per_round),
+                                                   rounds, steps_per_round, keep_expired),
                 "instance_template": instance_template(beliefs),
                 "next_step_template": "OBSERVATION:\n{{observation}}",
                 "next_step_no_output_template":
@@ -365,7 +384,7 @@ anything
 
 Your peers cannot read your code, so they will not know the names you choose.  You have to tell them, and they have to tell you. Ask for what you need, and answer what you are asked.
 {coord}
-When you write a name a peer may call (a function, class, or signature), you should announce it to everyone using the `publish_interface` command, using the exact name you actually wrote. Publishing a name you have not written is refused by the tool. Note that the interface always goes to everyone. Published interfaces persist and are reprinted to all agents at the beginning of every round. However, messages don’t persist. They arrive once and are then gone from subsequent rounds.
+When you write a name a peer may call (a function, class, or signature), you should announce it to everyone using the `publish_interface` command, using the exact name you actually wrote. Publishing a name you have not written is refused by the tool. Note that the interface always goes to everyone. Published interfaces persist and are reprinted to all agents at the beginning of every round. {retention}
 
 The following commands are on your PATH alongside the usual shell commands. You can use these to coordinate with your peers:
 
@@ -429,7 +448,7 @@ _MINI_BELIEF_DOC = ("  update_belief <agent_id> --note '<text>'\n"
 
 def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_base,
                       call_limit, submit_gate, comm_mode, beliefs, rounds, steps_per_round,
-                      reasoning_effort=None, request_timeout=None):
+                      reasoning_effort=None, request_timeout=None, keep_expired=False):
     """mini-swe-agent config for one agent.
 
     Carries the three fixes the Pro images need, each of which is a silent failure otherwise:
@@ -517,7 +536,8 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
         },
         "agent": {
             "system_template": MINI_SYSTEM.format(
-                coord=coord, comm_docs=docs, rounds=rounds, steps=steps_per_round),
+                coord=coord, comm_docs=docs, rounds=rounds, steps=steps_per_round,
+                retention=RETENTION_CUMULATIVE if keep_expired else RETENTION_EPHEMERAL_MINI),
             "instance_template": MINI_INSTANCE,
             # Taken from the paper's swebp.yaml, identical to the solo arm (see swebp_templates):
             # the 10k-capped head/tail observation wrapper with <returncode>, and the full
@@ -536,7 +556,7 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
 def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=None,
              call_limit=0, submit_gate=False, last_n_observations=6, comm_mode="p2p",
              beliefs=False, scaffold="swe-agent", rounds=10, steps_per_round=6,
-             reasoning_effort=None, request_timeout=None):
+             reasoning_effort=None, request_timeout=None, keep_expired=False):
     spec = json.loads((inst_dir / "spec.json").read_text())
     inst_id = spec["instance_id"]
 
@@ -553,7 +573,11 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
     # orchestrate.py reads them back rather than taking flags that could disagree.
     (inst_dir / "comm_mode.json").write_text(
         json.dumps({"mode": comm_mode, "beliefs": bool(beliefs),
-                    "scaffold": scaffold}, indent=2)
+                    "scaffold": scaffold,
+                    # What the system prompt TELLS the agent; orchestrate.py checks its own
+                    # --keep-expired-messages against this before starting any container.
+                    "message_retention": "cumulative" if keep_expired else "ephemeral"},
+                   indent=2)
     )
     comm_bundle = materialize_comm_bundle(inst_dir, comm_mode=comm_mode, beliefs=beliefs)
 
@@ -566,7 +590,8 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                                     comm_mode=comm_mode, beliefs=beliefs,
                                     rounds=rounds, steps_per_round=steps_per_round,
                                     reasoning_effort=reasoning_effort,
-                                    request_timeout=request_timeout)
+                                    request_timeout=request_timeout,
+                                    keep_expired=keep_expired)
             out = inst_dir / agent["id"] / "mini.yaml"
         else:
             cfg = build_agent_config(spec, agent, inst_dir, model=model,
@@ -576,7 +601,8 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                                      api_base=api_base, call_limit=call_limit,
                                      submit_gate=submit_gate,
                                      last_n_observations=last_n_observations,
-                                     comm_mode=comm_mode, beliefs=beliefs)
+                                     comm_mode=comm_mode, beliefs=beliefs,
+                                     keep_expired=keep_expired)
             out = inst_dir / agent["id"] / "solver.yaml"
         out.write_text(yaml.safe_dump(cfg, sort_keys=False, width=100))
         written.append(out)
@@ -640,6 +666,10 @@ def main():
                          "orchestrate.py --rounds or the prompt lies to the agent.")
     ap.add_argument("--steps-per-round", type=int, default=6,
                     help="Steps per round, same caveat as --rounds.")
+    ap.add_argument("--keep-expired-messages", action="store_true",
+                    help="Tell agents that messages stay in context for the whole run. Pass it "
+                         "here AND to orchestrate.py, which does the actual retention and "
+                         "refuses to start if the two disagree.")
     ap.add_argument("--comm-mode", choices=COMM_MODES, default="p2p",
                     help="Communication harness (default: p2p). 'p2p': send_message may be "
                          "addressed to one "
@@ -693,7 +723,8 @@ def main():
                                  scaffold=args.scaffold,
                                  rounds=args.rounds, steps_per_round=args.steps_per_round,
                                  reasoning_effort=args.reasoning_effort,
-                                 request_timeout=args.request_timeout)
+                                 request_timeout=args.request_timeout,
+                                 keep_expired=args.keep_expired_messages)
         cell = args.comm_mode + (" + beliefs" if args.beliefs else "")
         print(f"{d.name}: image={image}  harness={cell}  ->  {len(written)} solver config(s)")
 

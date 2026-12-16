@@ -80,7 +80,8 @@ model=qwen3-235b-a22b thinking=off harness=p2p retention=cumulative registry=eve
 budget=none(no cost reported by endpoint)" > "$ROOT/progress.txt"
 
 # --rounds/--steps here are written into the PROMPT TEXT; they must match what orchestrate
-# actually runs below, or the prompt lies to the agent about its own budget.
+# actually runs below, or the prompt lies to the agent about its own budget. Likewise
+# --keep-expired-messages goes to both; orchestrate.py refuses to start if they disagree.
 {
   python3 multiagent_pro/aci/gen_solver_config.py --output "$ROOT" --instances "${INSTANCES[@]}" \
       --scaffold mini --comm-mode p2p \
@@ -88,7 +89,7 @@ budget=none(no cost reported by endpoint)" > "$ROOT/progress.txt"
       --request-timeout 900 \
       --price-per-million-tokens 0.0 --output-price-per-million-tokens 0.0 \
       --context-window 262144 --per-instance-cost-limit 2.0 \
-      --rounds "$ROUNDS" --steps-per-round "$STEPS" \
+      --rounds "$ROUNDS" --steps-per-round "$STEPS" --keep-expired-messages \
   && python3 multiagent_pro/aci/orchestrate.py --mode agents --output "$ROOT" \
       --instances "${INSTANCES[@]}" --rounds "$ROUNDS" --steps-per-round "$STEPS" \
       --keep-expired-messages --dump-context --grade
