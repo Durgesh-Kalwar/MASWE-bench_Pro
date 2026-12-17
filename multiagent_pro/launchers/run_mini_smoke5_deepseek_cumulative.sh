@@ -14,6 +14,8 @@
 #
 # Container lifetime: mini starts containers with `sleep 2h`. At ~180s/step, 180 steps take 9h, so
 # the generated mini.yaml files are patched to 24h before the run.
+# Temperature is the model's default (none sent); the first run, at 0.0, is in
+# .../deepseek_v4_1_flash. The timeout stays at 900s because normal steps are slow here.
 # No cost budget: the endpoint reports energy, not cost. Refuses to run if ROOT already exists.
 set -u
 REPO=/home/asurite.ad.asu.edu/dkalwar/MASWE-bench_Pro
@@ -31,7 +33,7 @@ if [ "${1:-}" = trial ]; then
   ROOT=$H50/_smoke_deepseek_trial/p2p/mini_swe_agent/deepseek_v4_1_flash
   INSTANCES=("${INSTANCES[0]}"); ROUNDS=2; GRADE=0
 else
-  ROOT=$H50/p2p_cumulative_smoke_v2/mini_swe_agent/deepseek_v4_1_flash
+  ROOT=$H50/p2p_cumulative_smoke_v2/mini_swe_agent/deepseek_v4_1_flash_tempdefault
   ROUNDS=10; GRADE=1
 fi
 cd "$REPO" || exit 1
@@ -54,7 +56,7 @@ for INST in "${INSTANCES[@]}"; do
   done
 done
 echo "START $(date -Is) instances=${#INSTANCES[@]} rounds=$ROUNDS steps=$STEPS \
-model=deepseek-v4-1-flash effort=high harness=p2p retention=cumulative registry=every_round" > "$ROOT/progress.txt"
+model=deepseek-v4-1-flash effort=high temperature=default timeout=900 harness=p2p retention=cumulative registry=every_round" > "$ROOT/progress.txt"
 
 # --rounds/--steps/--keep-expired-messages are written into the prompt and must match orchestrate.
 {
