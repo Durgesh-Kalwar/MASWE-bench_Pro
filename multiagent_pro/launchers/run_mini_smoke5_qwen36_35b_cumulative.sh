@@ -5,6 +5,10 @@
 # one merge and grading pass. The server lists distinct low/medium/high levels for this model;
 # real agent steps measured 7-8s each.
 #
+# Temperature is the model's default (none sent). The first run, at 0.0 with a 900s timeout, is in
+# .../qwen36_35b_a3b_high: the model sometimes loops in its reasoning without ever finishing, and
+# each loop held an agent for the full timeout. Slowest normal reply measured was 106s, hence 180.
+#
 #   run_mini_smoke5_qwen36_35b_cumulative.sh          full: 5 instances x 10 rounds, graded
 #   run_mini_smoke5_qwen36_35b_cumulative.sh trial    1 instance x 2 rounds, not graded
 #
@@ -25,7 +29,7 @@ if [ "${1:-}" = trial ]; then
   ROOT=$H50/_smoke_qwen36_trial/p2p/mini_swe_agent/qwen36_35b_a3b_high
   INSTANCES=("${INSTANCES[0]}"); ROUNDS=2; GRADE=0
 else
-  ROOT=$H50/p2p_cumulative_smoke_v2/mini_swe_agent/qwen36_35b_a3b_high
+  ROOT=$H50/p2p_cumulative_smoke_v2/mini_swe_agent/qwen36_35b_a3b_high_tempdefault
   ROUNDS=10; GRADE=1
 fi
 cd "$REPO" || exit 1
@@ -48,14 +52,14 @@ for INST in "${INSTANCES[@]}"; do
   done
 done
 echo "START $(date -Is) instances=${#INSTANCES[@]} rounds=$ROUNDS steps=$STEPS \
-model=qwen36-35b-a3b effort=high harness=p2p retention=cumulative registry=every_round" > "$ROOT/progress.txt"
+model=qwen36-35b-a3b effort=high temperature=default timeout=180 harness=p2p retention=cumulative registry=every_round" > "$ROOT/progress.txt"
 
 # --rounds/--steps/--keep-expired-messages are written into the prompt and must match orchestrate.
 {
   python3 multiagent_pro/aci/gen_solver_config.py --output "$ROOT" --instances "${INSTANCES[@]}" \
       --scaffold mini --comm-mode p2p \
       --model openai/qwen36-35b-a3b --api-base "$OPENAI_BASE_URL" \
-      --reasoning-effort high --request-timeout 900 \
+      --reasoning-effort high --request-timeout 180 \
       --price-per-million-tokens 0.0 --output-price-per-million-tokens 0.0 \
       --context-window 262144 --per-instance-cost-limit 2.0 \
       --rounds "$ROUNDS" --steps-per-round "$STEPS" --keep-expired-messages \

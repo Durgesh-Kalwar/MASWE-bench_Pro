@@ -448,7 +448,8 @@ _MINI_BELIEF_DOC = ("  update_belief <agent_id> --note '<text>'\n"
 
 def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_base,
                       call_limit, submit_gate, comm_mode, beliefs, rounds, steps_per_round,
-                      reasoning_effort=None, request_timeout=None, keep_expired=False):
+                      reasoning_effort=None, request_timeout=None, keep_expired=False,
+                      temperature=None):
     """mini-swe-agent config for one agent.
 
     Carries the three fixes the Pro images need, each of which is a silent failure otherwise:
@@ -471,8 +472,11 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
     docs = _MINI_COMM_DOCS[comm_mode] + (_MINI_BELIEF_DOC if beliefs else "")
     # MINI_SYSTEM is .format()-safe: unlike SYSTEM_PROMPT it holds no jinja placeholders
     # (mini renders only the INSTANCE template), so the braces here are all real slots.
-    model_cfg = {"model_name": model, "model_kwargs": {"temperature": 0.0,
-                                                       "drop_params": True}}
+    model_cfg = {"model_name": model, "model_kwargs": {"drop_params": True}}
+    # Unset means the key is absent, so the request carries no temperature and the provider's
+    # own default applies. Runs generated before this option existed all had 0.0 here.
+    if temperature is not None:
+        model_cfg["model_kwargs"]["temperature"] = temperature
     if api_base:
         model_cfg["model_kwargs"]["api_base"] = api_base
     if reasoning_effort:
@@ -556,7 +560,8 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
 def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=None,
              call_limit=0, submit_gate=False, last_n_observations=6, comm_mode="p2p",
              beliefs=False, scaffold="swe-agent", rounds=10, steps_per_round=6,
-             reasoning_effort=None, request_timeout=None, keep_expired=False):
+             reasoning_effort=None, request_timeout=None, keep_expired=False,
+             temperature=None):
     spec = json.loads((inst_dir / "spec.json").read_text())
     inst_id = spec["instance_id"]
 
@@ -576,7 +581,10 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                     "scaffold": scaffold,
                     # What the system prompt TELLS the agent; orchestrate.py checks its own
                     # --keep-expired-messages against this before starting any container.
-                    "message_retention": "cumulative" if keep_expired else "ephemeral"},
+                    "message_retention": "cumulative" if keep_expired else "ephemeral",
+                    # "default" = none sent, the provider decides. Folders without this field
+                    # predate it: their mini runs were configured with 0.0.
+                    "temperature": "default" if temperature is None else temperature},
                    indent=2)
     )
     comm_bundle = materialize_comm_bundle(inst_dir, comm_mode=comm_mode, beliefs=beliefs)
@@ -591,7 +599,7 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                                     rounds=rounds, steps_per_round=steps_per_round,
                                     reasoning_effort=reasoning_effort,
                                     request_timeout=request_timeout,
-                                    keep_expired=keep_expired)
+                                    keep_expired=keep_expired, temperature=temperature)
             out = inst_dir / agent["id"] / "mini.yaml"
         else:
             cfg = build_agent_config(spec, agent, inst_dir, model=model,
@@ -646,6 +654,10 @@ def main():
                          "not necessarily so -- the ASU gateway accepts arbitrary unknown "
                          "params without error, and on qwen3-235b-a22b high/low/unset differ "
                          "by less than the backend's own nondeterminism at temperature 0.")
+    ap.add_argument("--temperature", type=float, default=None,
+                    help="Sampling temperature (mini scaffold only). Unset, none is sent and "
+                         "the model's own default applies. Pass 0.0 to reproduce mini runs "
+                         "made before this option existed.")
     ap.add_argument("--request-timeout", type=float, default=None,
                     help="Per-request model timeout in seconds (mini scaffold only). Unset, the "
                          "client default applies and a call slower than it is retried from "
@@ -698,6 +710,10 @@ def main():
                          "def/class its edits delete. A pure refusal check -- the harness "
                          "never calls comm tools for the agent.")
     args = ap.parse_args()
+    if args.temperature is not None and args.scaffold != "mini":
+        # SWE-agent's model class treats 0.0 as "not set" and sends nothing, so accepting the
+        # flag there would record a temperature that never reached the model.
+        ap.error("--temperature is only supported with --scaffold mini")
 
     # No-ops immediately for models litellm already prices (claude-*, gpt-*, ...); only prompts
     # via UnregisteredModelError for genuinely unknown models (self-hosted / institute-proxied).
@@ -724,7 +740,8 @@ def main():
                                  rounds=args.rounds, steps_per_round=args.steps_per_round,
                                  reasoning_effort=args.reasoning_effort,
                                  request_timeout=args.request_timeout,
-                                 keep_expired=args.keep_expired_messages)
+                                 keep_expired=args.keep_expired_messages,
+                                 temperature=args.temperature)
         cell = args.comm_mode + (" + beliefs" if args.beliefs else "")
         print(f"{d.name}: image={image}  harness={cell}  ->  {len(written)} solver config(s)")
 
