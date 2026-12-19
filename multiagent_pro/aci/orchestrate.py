@@ -526,6 +526,8 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
           + ("CUMULATIVE (--keep-expired-messages: notices and own sends never expire)"
              if keep_expired else "ephemeral (notices expire each round; own sends after two)"))
     print(f"  interfaces: sharing={iface_sharing}  persistence={iface_persistence}")
+    seal_upstream = bool(cell.get("seal_upstream"))
+    print(f"  upstream seal: {'ON (no later history, no network)' if seal_upstream else 'off'}")
 
     # Retention is a controlled variable, so the run folder has to state its own policy -- the
     # comm bundle on disk records the harness, but nothing in the artifacts would otherwise say
@@ -536,6 +538,7 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
         "message_retention": "cumulative" if keep_expired else "ephemeral",
         "interface_sharing": iface_sharing,
         "interface_persistence": iface_persistence,
+        "seal_upstream": seal_upstream,
         "rounds": rounds,
         "steps_per_round": steps_per_round,
         "per_agent_cost_budget": per_agent_cost_budget,
@@ -579,6 +582,13 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
         sc.start()
         scaffolds[aid], retired[aid] = sc, False
         print(f"  started {aid}")
+        if seal_upstream:
+            problems = sc.check_upstream_seal(spec["instance_id"], spec["base_commit"])
+            if problems:
+                for other in scaffolds.values():
+                    other.close()
+                raise SystemExit(f"upstream seal check failed for {aid}, instance stopped "
+                                 "before any model call:\n  " + "\n  ".join(problems))
 
     board = []
     # What was published at the END of the previous round -- i.e. exactly what gets pushed

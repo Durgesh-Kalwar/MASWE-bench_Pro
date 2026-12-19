@@ -742,6 +742,20 @@ class MiniScaffold:
                   + (f", {len(bad)} not compilable: {bad}" if bad else "")
                   + (f" ({rep['error']})" if "error" in rep else ""))
 
+    def check_upstream_seal(self, instance_id: str, base_commit: str) -> list:
+        """Confirm this container cannot supply the real fix (--seal-upstream). Returns the
+        problems found, none meaning sealed, and writes agent_<k>/upstream_seal.json. Unlike the
+        peer seal this is not best-effort: an error here counts as a problem."""
+        from build_sealed_images import check_command, judge
+        try:
+            r = self.env.execute(check_command(instance_id), timeout=300, internal=True)
+            rep = judge(r.get("output", ""), base_commit)
+            rep["image"] = self.env.config.image
+        except Exception as e:
+            rep = {"problems": [f"check failed: {type(e).__name__}: {e}"]}
+        (self.inst_dir / self.aid / "upstream_seal.json").write_text(json.dumps(rep, indent=1))
+        return rep["problems"]
+
     def close(self) -> None:
         if self.env is not None:
             try:

@@ -539,7 +539,7 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
                       call_limit, submit_gate, comm_mode, beliefs, rounds, steps_per_round,
                       reasoning_effort=None, request_timeout=None, keep_expired=False,
                       temperature=None, interface_sharing="announce",
-                      interface_persistence="persist"):
+                      interface_persistence="persist", seal_upstream=False):
     """mini-swe-agent config for one agent.
 
     Carries the three fixes the Pro images need, each of which is a silent failure otherwise:
@@ -601,7 +601,10 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
             # --entrypoint "" itself is mandatory: these images set ENTRYPOINT ["/bin/bash"], so
             # mini's `docker run -d <image> sleep N` becomes `/bin/bash sleep N`, exits 126, and
             # every later command returns "No such container" (13.4).
-            "run_args": ["--rm", "--entrypoint", ""],
+            # --seal-upstream cuts the network as well: model calls are made from the host and
+            # the container is only reached through `docker exec`, so nothing here needs it.
+            "run_args": ["--rm", "--entrypoint", ""]
+                        + (["--network", "none"] if seal_upstream else []),
             "repo_root": REPO_ROOT_IN_IMAGE,
             "scope_deny": agent.get("deny", []),
             # Peer sources are removed from the worktree at start (mini_scaffold.seal_script);
@@ -658,7 +661,8 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
              call_limit=0, submit_gate=False, last_n_observations=6, comm_mode="p2p",
              beliefs=False, scaffold="swe-agent", rounds=10, steps_per_round=6,
              reasoning_effort=None, request_timeout=None, keep_expired=False,
-             temperature=None, interface_sharing="announce", interface_persistence="persist"):
+             temperature=None, interface_sharing="announce", interface_persistence="persist",
+             seal_upstream=False):
     spec = json.loads((inst_dir / "spec.json").read_text())
     inst_id = spec["instance_id"]
 
@@ -667,6 +671,9 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
     sys.path.insert(0, str(REPO_DIR / "helper_code"))
     from image_uri import get_dockerhub_image_uri
     spec["image"] = get_dockerhub_image_uri(inst_id, dockerhub_username, spec["repo"])
+    if seal_upstream:
+        from build_sealed_images import require_sealed
+        spec["image"] = require_sealed(spec["image"])
 
     roster = [{"id": a["id"], "gold_file": a["gold_file"]} for a in spec["agents"]]
     (inst_dir / "roster.json").write_text(json.dumps(roster, indent=2))
@@ -682,6 +689,10 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                     # Read back by orchestrate.py, which owns the per-round reprinting.
                     "interface_sharing": interface_sharing,
                     "interface_persistence": interface_persistence,
+                    # True: solvers run on `image` with no network, and orchestrate.py checks
+                    # every container before its first step.
+                    "seal_upstream": bool(seal_upstream),
+                    "image": spec["image"],
                     # "default" = none sent, the provider decides. Folders without this field
                     # predate it: their mini runs were configured with 0.0.
                     "temperature": "default" if temperature is None else temperature},
@@ -701,7 +712,8 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                                     request_timeout=request_timeout,
                                     keep_expired=keep_expired, temperature=temperature,
                                     interface_sharing=interface_sharing,
-                                    interface_persistence=interface_persistence)
+                                    interface_persistence=interface_persistence,
+                                    seal_upstream=seal_upstream)
             out = inst_dir / agent["id"] / "mini.yaml"
         else:
             cfg = build_agent_config(spec, agent, inst_dir, model=model,
@@ -796,6 +808,11 @@ def main():
                          "and then treated exactly like a message (see --keep-expired-messages). "
                          "'once' requires --interface-sharing on_request. orchestrate.py reads "
                          "both settings from comm_mode.json.")
+    ap.add_argument("--seal-upstream", action="store_true",
+                    help="Keep the real fix out of reach: run solvers on images whose git "
+                         "history ends at the base commit (aci/build_sealed_images.py, which "
+                         "must have been run) and with no network. orchestrate.py checks every "
+                         "container and stops the instance if either fails. Mini scaffold only.")
     ap.add_argument("--comm-mode", choices=COMM_MODES, default="p2p",
                     help="Communication harness (default: p2p). 'p2p': send_message may be "
                          "addressed to one "
@@ -831,6 +848,8 @@ def main():
         ap.error("--temperature is only supported with --scaffold mini")
     if args.interface_sharing != "announce" and args.scaffold != "mini":
         ap.error("--interface-sharing on_request is only supported with --scaffold mini")
+    if args.seal_upstream and args.scaffold != "mini":
+        ap.error("--seal-upstream is only supported with --scaffold mini")
     if args.interface_persistence != "persist" and args.interface_sharing == "announce":
         ap.error("--interface-persistence once requires --interface-sharing on_request")
 
@@ -862,7 +881,8 @@ def main():
                                  keep_expired=args.keep_expired_messages,
                                  temperature=args.temperature,
                                  interface_sharing=args.interface_sharing,
-                                 interface_persistence=args.interface_persistence)
+                                 interface_persistence=args.interface_persistence,
+                                 seal_upstream=args.seal_upstream)
         cell = args.comm_mode + (" + beliefs" if args.beliefs else "")
         print(f"{d.name}: image={image}  harness={cell}  ->  {len(written)} solver config(s)")
 
