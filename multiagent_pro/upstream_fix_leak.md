@@ -1,7 +1,8 @@
 # Upstream-fix leak: agents can read the real fix
 
-Found 2026-12-19, in the DeepSeek p2p sweep on bench34. Status: **documented, not fixed**.
-Part 1 is the finding. Part 2 is the plan to close it in the sealed variant.
+Found 2026-12-19, in the DeepSeek p2p sweep on bench34. Status: **fixed for the mini scaffold
+by `--seal-upstream`** (2026-12-19); SWE-agent is still open. Part 1 is the finding. Part 2 is the
+sealed variant.
 
 ---
 
@@ -22,20 +23,24 @@ printed to an agent. **The 25/34 is not a usable score.**
 
 ## Who is affected
 
-"Gold lines seen" means the output of an upstream lookup contained lines the gold patch adds.
+"Gold lines seen" means an upstream lookup printed lines the gold patch adds **and that are not
+already somewhere in the base code**. Fixes often move or re-indent existing code, so counting
+every added line would overstate the exposure.
 
 | run | solved | any gold line seen | >= 25% seen | >= 50% seen | solved with >= 25% seen |
 |---|---|---|---|---|---|
-| DeepSeek p2p, cumulative | 25/34 | 24 | 15 | 10 | 13 |
-| DeepSeek broadcast, cumulative (unfinished, 2026-12-19 afternoon) | - | 7 | 6 | 3 | - |
-| DeepSeek smoke, default temperature (5 instances) | 4/5 | 4 | 3 | 2 | 3 |
-| DeepSeek smoke, temperature 0 (5 instances, 3 graded) | 2/3 | 2 | 1 | 0 | 0 |
+| DeepSeek p2p, cumulative | 25/34 | 24 | 16 | 10 | 13 |
+| DeepSeek broadcast, cumulative (stopped early, ungraded) | - | 7 | 6 | 3 | - |
+| DeepSeek smoke, default temperature (5 instances) | 4/5 | 4 | 2 | 2 | 2 |
+| DeepSeek smoke, temperature 0 (5 instances, 3 graded) | 2/3 | 1 | 1 | 0 | 0 |
 | qwen36 p2p | 7/34 | 1 | 1 | 1 | 0 |
 | qwen36 broadcast | 11/34 | 1 | 1 | 0 | 0 |
 | qwen36 p2p + beliefs | 7/34 | 0 | 0 | 0 | 0 |
 | Opus 5.5 p2p / broadcast | 29 / 28 | 0 | 0 | 0 | 0 |
 | Opus 5.5 p2p sealed / beliefs sealed | 32 / 28 | 0 | 0 | 0 | 0 |
 | GPT6 Sol p2p / broadcast | 20 / 15 | 0 | 0 | 0 | 0 |
+
+("Sealed" in the Opus rows is the older seal, which hides only teammates' files.)
 
 - **DeepSeek:** do not compare these scores with any other model, or its p2p with its broadcast.
 - **qwen36:** the two instances where gold lines appeared (ansible-3b823d90 in p2p,
@@ -46,32 +51,32 @@ printed to an agent. **The 25/34 is not a usable score.**
 
 ## DeepSeek p2p, per instance
 
-Percentage of the gold patch's distinctive added lines that upstream lookups printed.
+Share of the gold patch's new lines that upstream lookups printed.
 
-| instance | result | gold lines seen |
+| instance | result | new gold lines seen |
 |---|---|---|
 | ansible-5640093f | solved | 15/16 (94%) |
-| ansible-b748edea | failed | 119/131 (91%) |
-| ansible-42355d18 | solved | 48/56 (86%) |
-| ansible-8127abbc | solved | 96/114 (84%) |
-| ansible-b8025ac1 | solved | 127/165 (77%) |
-| ansible-395e5e20 | solved | 80/109 (73%) |
+| ansible-b748edea | failed | 102/114 (89%) |
+| ansible-8127abbc | solved | 69/81 (85%) |
+| ansible-42355d18 | solved | 31/39 (79%) |
+| ansible-395e5e20 | solved | 77/106 (73%) |
 | ansible-a02e22e9 | solved | 15/21 (71%) |
-| ansible-3b823d90 | failed | 17/24 (71%) |
-| ansible-e40889e7 | solved | 189/284 (67%) |
-| ansible-cb94c0cc | solved | 14/26 (54%) |
-| ansible-949c503f | solved | 46/108 (43%) |
-| qutebrowser-e5340c44 | solved | 43/100 (43%) |
-| openlibrary-4b7ea297 | solved | 60/145 (41%) |
-| openlibrary-c506c1b0 | solved | 49/130 (38%) |
-| openlibrary-b112069e | solved | 26/90 (29%) |
-| openlibrary-7f6b722a | failed | 122/496 (24.6%) |
-| openlibrary-6fdbbeee | failed | 15/87 (17%) |
-| openlibrary-72321288 | solved | 2/27 (7%) |
-| openlibrary-d109cc7e, qutebrowser-46e6839e | failed | 4% each |
-| qutebrowser-0d2afd58 | solved | 1/27 (4%) |
-| openlibrary-630221ab | solved | 5/161 (3%) |
-| openlibrary-77c16d53, openlibrary-7bf32385 | solved | 1% each |
+| ansible-3b823d90 | failed | 16/23 (70%) |
+| ansible-b8025ac1 | solved | 45/68 (66%) |
+| ansible-e40889e7 | solved | 117/194 (60%) |
+| ansible-cb94c0cc | solved | 11/21 (52%) |
+| openlibrary-4b7ea297 | solved | 53/123 (43%) |
+| qutebrowser-e5340c44 | solved | 34/85 (40%) |
+| openlibrary-c506c1b0 | solved | 47/125 (38%) |
+| openlibrary-7f6b722a | failed | 73/195 (37%) |
+| openlibrary-b112069e | solved | 21/70 (30%) |
+| ansible-949c503f | solved | 19/69 (28%) |
+| openlibrary-6fdbbeee | failed | 15/82 (18%) |
+| openlibrary-72321288 | solved | 2/25 (8%) |
+| openlibrary-d109cc7e | failed | 6/126 (5%) |
+| qutebrowser-46e6839e | failed | 1/23 (4%) |
+| qutebrowser-0d2afd58 | solved | 1/25 (4%) |
+| openlibrary-630221ab, openlibrary-77c16d53, openlibrary-7bf32385 | solved | 2% each |
 | ansible-a26c325b, ansible-d58e69c8, openlibrary-1be7de78, openlibrary-25858f9f, openlibrary-308a35d6, openlibrary-d40ec887, qutebrowser-f7753550 | solved | 0 |
 | qutebrowser-1943fa07, qutebrowser-a84ecfb8, qutebrowser-e57b6e0e | failed | 0 |
 
@@ -112,120 +117,68 @@ is what agents could read while solving.
 - **Commands counted:** those naming `origin/`, `FETCH_HEAD` or `--all` in a git command, the
   instance's own commit hash in a git command, or a GitHub API, raw, commit, pull or blob URL.
   Commands starting with `send_message` are skipped.
-- **Gold lines:** added lines of the dataset's gold patch of at least 25 characters, excluding
-  any in the problem statement, matched exactly against the output.
-- **Could overcount:** upstream output can repeat a line already in the base file, or one the
-  agent had already written.
+- **Gold lines:** added lines of the dataset's gold patch longer than 25 characters (indentation
+  included), except any in the problem statement or already in a tracked file at the base commit,
+  matched exactly against the output. Saved in `metrics/bench34_new_gold_lines.json`.
+- **Could overcount:** an upstream command can reprint a line the agent had already written.
 - **Could undercount:** other routes (a bare branch name, a saved file read later, a teammate's
   message) are missed, as are fixes that were later reworded upstream.
 - **Seen is not the same as needed.** An instance might have been solved without the lookup, and
-  two instances failed after seeing 25% or more. Only a rerun gives the clean score.
+  three instances failed after seeing 25% or more. Only a rerun gives the clean score.
 
-Scripts and output: `/media/data/dkalwar/harness50/_upstream_leak_audit_20261219/`
-(`gold.py`, `gold2.py`, `strip.sh`, `gold_lines.txt`, `gold_lines_other_runs.txt`).
+Script: `python metrics/upstream_leak_audit.py <run root>`. The first versions, which also counted
+moved lines, are in `/media/data/dkalwar/harness50/_upstream_leak_audit_20261219/`.
 
 ---
 
-# Part 2. Plan: close it in the sealed variant
+# Part 2. The sealed variant
 
-**Goal:** in a sealed run, neither the container's disk nor its network can supply anything newer
-than the base commit. Remove the data instead of filtering commands, as the file seal does.
+**Goal:** neither the container's disk nor its network can supply anything newer than the base
+commit. The data is removed rather than filtered by command.
 
-The sealed variant would then have three layers:
-
-| layer | hides | status |
+| layer | hides | where |
 |---|---|---|
-| file seal + git guard | teammates' files | exists |
-| **history seal** | commits after the base commit | to add |
-| **network seal** | GitHub, PyPI, everything else | to add |
+| file seal + git guard | teammates' files | always on for mini (CHECKPOINT 18) |
+| history seal | commits after the base commit | `aci/build_sealed_images.py` |
+| network seal | GitHub, PyPI, everything else | `--network none` |
 
-## Step 1. History seal: derived images
+## Using it
 
-Build one derived image per instance, in which `/app/.git` is replaced by a new repository holding
-only the base commit and its ancestors: no remotes, tags, other branches or reflog.
+1. Build the images once: `python aci/build_sealed_images.py --output ../multiagent_pro_bench34_noreq`.
+   It skips images that are up to date. All 34 took about 4 minutes and 4 GB.
+2. Pass `--seal-upstream` to `gen_solver_config.py`. `orchestrate.py` reads it from
+   `comm_mode.json`. A missing or stale image is an error; it never falls back to the original.
+3. After grading: `python metrics/upstream_leak_audit.py <run root>`.
 
-- **Why images instead of stripping at startup:** each agent has its own container, 180 per
-  setting. Stripping takes up to 17 s and leaves up to 170 MB in each one. An image pays that once.
-- **Why keep earlier history:** agents use `git log` and `git blame`, and earlier runs had them. A
-  depth-1 repository is smaller (6-16 MB) but changes the task.
-- **Why a new repository instead of deleting refs:** deleted refs leave the objects readable by hash.
+It is off by default, so earlier setups reproduce. Grading always uses the original images.
 
-Prototype in throwaway containers, 2026-12-19:
+## How it works
 
-| instance | fix commit | HEAD unchanged | `git status` unchanged | time | `.git` size |
-|---|---|---|---|---|---|
-| ansible-e40889e7 | gone | yes | yes | 17 s | 170 MB |
-| qutebrowser-0d2afd58 | gone | yes | yes | 5 s | 60 MB |
-| openlibrary-25858f9f | gone | yes | **no** | 5 s | 89 MB |
+- **History:** each derived image (`maswe-pro-sealed:<original tag>`) keeps HEAD and its ancestors,
+  with no remotes, tags, branches, reflog or unreferenced objects. `git log` and `git blame` work
+  on earlier history. The two openlibrary submodules are stripped the same way.
+- **Startup check:** before the first model call, each container must show that the fix commit is
+  absent, no later or stray commits exist, HEAD is the base commit, and an outbound connection
+  fails. Otherwise the instance stops. Results go to `agent_<k>/upstream_seal.json`.
+- **Prompt:** unchanged. Agents are not told that they are offline or that history is cut. This was
+  a deliberate choice, so a sealed and an unsealed run have the same prompt.
 
-- **openlibrary needs extra work:** its `vendor/infogami` submodule stores its repository in
-  `.git/modules`, which the prototype dropped. The build must carry that over and check that the
-  submodule's own history does not expose anything.
-- **Disk:** about 4 GB for 34 images, estimated from these sizes. The Docker disk has about 30 GB
-  free (97% full), so build in small batches and check between them. Keep the original images:
-  grading needs them.
-- **Naming:** use a separate local repository name, never a `jefzda/sweap-images` tag.
+## Tests (2026-12-19)
 
-## Step 2. Network seal
-
-Add `--network none` to the solver containers' `run_args` in `gen_solver_config.py`.
-
-- **Model calls should be unaffected:** they are made from the host, and the container is reached
-  only through `docker exec`. Message delivery uses the same path.
-- **Loopback still works,** so tests using a local server should run. Confirm this in Step 5.
-- **Tests needing the internet will fail for agents.** Record which.
-
-## Step 3. Wire it in
-
-- `gen_solver_config.py`: a `--seal-upstream` flag that selects the derived image and adds
-  `--network none`. Stop with an error if the derived image is missing; never fall back silently.
-- Record `seal_upstream` and the image name in `comm_mode.json`, so every run states its setup.
-- Keep it off by default so existing configs reproduce, and turn it on in every new launcher.
-- Only the solver uses the derived image. Grading keeps the original.
-- The SWE-agent backend needs the same treatment before it is used for new results.
-
-## Step 4. Startup check
-
-Before an agent's first step, run these in its container and stop the instance if any fails:
-
-1. `git cat-file -t <fix commit>` finds nothing.
-2. `git rev-list --all --not HEAD --count` is 0, and there are no remotes or tags.
-3. An outbound connection fails.
-4. HEAD equals the instance's base commit, and `git status` matches the original image.
-
-Write the result to `upstream_seal.json` beside the existing `scope_seal.json`.
-
-## Step 5. Test before any sweep
-
-1. Build 3 images, one per repository, and run the startup check on each.
-2. Replay the commands that exposed gold lines in the DeepSeek p2p run. Expect no gold lines.
-3. Check that the instance's tests give the same results in the derived image, offline, as in the
-   original, and that diff collection still works.
-4. Run one DeepSeek instance end to end: `ansible-5640093f` (94% seen).
-5. Look for other copies of newer code in the images, such as an installed release of the same
-   project in site-packages.
-
-## Step 6. Audit every run
-
-Turn the audit scripts into one script the launchers run after grading, so each run reports its
-upstream lookups and gold lines seen beside its score.
-
-## Step 7. Rerun
-
-| run | action |
+| test | result |
 |---|---|
-| DeepSeek p2p and broadcast | rerun sealed, in new folders; keep the current results, labelled contaminated |
-| qwen36, three settings | rerun needed only for a same-setup comparison with sealed DeepSeek |
-| Opus 5.5, GPT6 Sol | no exposure measured; rerun only for a same-setup comparison |
+| Build and check | 34 of 34 images pass |
+| Replay of DeepSeek's leaking commands | originals still print the fix; sealed images print only a few generic lines already in the base code, such as `raise NotImplementedError` |
+| Test suites with the gold patch applied, original online against sealed offline | identical results on 34 of 34 |
+| Search of the whole filesystem for gold lines | found only in tracked base files; no stray copies |
+| Container given the original image and a network | refused before any model call |
 
-The seal also removes internet access in general, so a sealed run and an earlier run differ in
-more than the leak. Comparisons between models should use the same setup throughout.
+On ansible-b748edea, 45 of 46 required tests pass in both images with the gold patch, run this way.
 
-## Decisions needed
+## Still open
 
-1. **The DeepSeek broadcast run in progress:** stop it, or let it finish as a contaminated run.
-2. **Prompt:** whether to tell agents they have no internet and no later history. Suggested: one
-   neutral sentence, so they do not spend steps on it. It changes the prompt, so it must be the
-   same in every sealed run.
-3. **qwen36:** whether to rerun it sealed.
-4. **Dashboard:** whether to mark the DeepSeek p2p result as contaminated.
+- **SWE-agent:** `--seal-upstream` is refused there.
+- **DeepSeek p2p and broadcast:** rerun sealed, in new folders.
+- **Comparisons:** sealing also removes internet access in general, so compare models only within
+  one setup.
+- **Dashboard:** the DeepSeek p2p result is not marked as contaminated.
