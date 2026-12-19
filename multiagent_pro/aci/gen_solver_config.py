@@ -406,6 +406,85 @@ The run lasts {rounds} rounds. Each round you get up to {steps} steps (commands)
 5. To record the work you have done so far, run `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` as the only command. Do not combine it with anything else. That ends your turn for the current round only. It does not end the run and it is not your last word: the run continues to the final round regardless, you keep getting turns so that peers can still reach you, and you are expected to run it again in a later round if a peer tells you something that changes your file. Your file as it stands at the end of the final round is what gets graded.
 """
 
+# --------------------------------------------------------------------------- #
+# --interface-sharing on_request: share names when asked, and route interfaces like messages
+# --------------------------------------------------------------------------- #
+# Derived from MINI_SYSTEM by replacing its two interface paragraphs, so everything else in the
+# two prompts is identical by construction. MINI_SYSTEM itself stays as every earlier sweep ran it.
+_ANNOUNCE_INTRO = (
+    "Your peers cannot read your code, so they will not know the names you choose.  You have to "
+    "tell them, and they have to tell you. Ask for what you need, and answer what you are asked.")
+_ANNOUNCE_PUBLISH = (
+    "When you write a name a peer may call (a function, class, or signature), you should announce "
+    "it to everyone using the `publish_interface` command, using the exact name you actually "
+    "wrote. Publishing a name you have not written is refused by the tool. Note that the "
+    "interface always goes to everyone. Published interfaces persist and are reprinted to all "
+    "agents at the beginning of every round. {retention}")
+_ON_REQUEST_INTRO = (
+    "Your peers cannot read your code, so they will not know the names of the functions and "
+    "classes you introduce or modify in your files. Tell them if they ask. In the same way, they "
+    "will share the names they introduced or modified in their files if you ask. If you rename, "
+    "remove, or change the signature of a function or class that already exists, you may tell the "
+    "peers it affects without waiting to be asked. Ask for what you need, and answer what you are "
+    "asked.")
+_ON_REQUEST_PUBLISH = (
+    "To share a name (a function, class, or signature), use the `publish_interface` command with "
+    "the exact name you actually wrote. Publishing a name you have not written is refused by the "
+    "tool. {routing} {retention}")
+assert MINI_SYSTEM.count(_ANNOUNCE_INTRO) == 1 and MINI_SYSTEM.count(_ANNOUNCE_PUBLISH) == 1
+MINI_SYSTEM_ON_REQUEST = (MINI_SYSTEM.replace(_ANNOUNCE_INTRO, _ON_REQUEST_INTRO)
+                          .replace(_ANNOUNCE_PUBLISH, _ON_REQUEST_PUBLISH))
+
+INTERFACE_ROUTING = {
+    "broadcast": "A published interface is delivered the same way as a message: it goes to ALL of "
+                 "your peers at once.",
+    "p2p": "A published interface is delivered the same way as a message: to ONE peer by id, or "
+           "to 'all' of your peers at once.",
+}
+INTERFACE_PERSIST = {
+    "broadcast": "Published interfaces are reprinted to all agents at the beginning of every round.",
+    "p2p": "Published interfaces are reprinted at the beginning of every round to the peers you "
+           "sent them to.",
+}
+# Follows INTERFACE_PERSIST. Says "reprinted", not "persist": a kept message stays in the history
+# but is never shown again, and one word for both behaviours blurred that.
+RETENTION_PERSIST_EPHEMERAL = (
+    "Messages are not reprinted: each one is delivered once, at the beginning of a round, and is "
+    "then gone from subsequent rounds.")
+RETENTION_PERSIST_CUMULATIVE = (
+    "Messages are not reprinted: each one is delivered once, at the beginning of a round, and "
+    "then stays in your context for the rest of the run. If an interface appears with different "
+    "signatures in different rounds, the most recent one is current.")
+# With persistence off an interface has exactly a message's lifetime, so one sentence covers both.
+RETENTION_ONCE_EPHEMERAL = (
+    "Messages and published interfaces don't persist. They arrive once and are then gone from "
+    "subsequent rounds.")
+RETENTION_ONCE_CUMULATIVE = (
+    "Messages and published interfaces are each delivered once, at the beginning of a round, and "
+    "then stay in your context for the rest of the run. If an interface appears with different "
+    "signatures in different rounds, the most recent one is current.")
+
+INTERFACE_SHARING = ("announce", "on_request")
+INTERFACE_PERSISTENCE = ("persist", "once")
+
+
+def mini_system_prompt(*, coord, comm_docs, rounds, steps, comm_mode, keep_expired,
+                       interface_sharing="announce", interface_persistence="persist"):
+    """The mini system prompt for one run's interface settings."""
+    kw = dict(coord=coord, comm_docs=comm_docs, rounds=rounds, steps=steps)
+    if interface_sharing == "announce":
+        retention = RETENTION_CUMULATIVE if keep_expired else RETENTION_EPHEMERAL_MINI
+        return MINI_SYSTEM.format(retention=retention, **kw)
+    if interface_persistence == "persist":
+        retention = (INTERFACE_PERSIST[comm_mode] + " "
+                     + (RETENTION_PERSIST_CUMULATIVE if keep_expired
+                        else RETENTION_PERSIST_EPHEMERAL))
+    else:
+        retention = RETENTION_ONCE_CUMULATIVE if keep_expired else RETENTION_ONCE_EPHEMERAL
+    return MINI_SYSTEM_ON_REQUEST.format(retention=retention,
+                                         routing=INTERFACE_ROUTING[comm_mode], **kw)
+
+
 MINI_INSTANCE = """\
 The repository is checked out at {{working_dir}}.
 
@@ -442,6 +521,16 @@ _MINI_COMM_DOCS = {
             "  publish_interface '<signature>' --description '<text>'\n"
             "                                      announce a name peers must code against\n"),
 }
+# on_request: publish_interface takes send_message's recipient argument in p2p.
+_MINI_COMM_DOCS_ON_REQUEST = {
+    "broadcast": ("  send_message --message '<text>'     say something to EVERY peer at once\n"
+                  "  publish_interface '<signature>' --description '<text>'\n"
+                  "                                      share a name with EVERY peer at once\n"),
+    "p2p": ("  send_message <agent_id|all> --message '<text>'\n"
+            "                                      message one peer, or all of them\n"
+            "  publish_interface <agent_id|all> '<signature>' --description '<text>'\n"
+            "                                      share a name with one peer, or all of them\n"),
+}
 _MINI_BELIEF_DOC = ("  update_belief <agent_id> --note '<text>'\n"
                     "                                      private note about a peer; nobody else sees it\n")
 
@@ -449,7 +538,8 @@ _MINI_BELIEF_DOC = ("  update_belief <agent_id> --note '<text>'\n"
 def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_base,
                       call_limit, submit_gate, comm_mode, beliefs, rounds, steps_per_round,
                       reasoning_effort=None, request_timeout=None, keep_expired=False,
-                      temperature=None):
+                      temperature=None, interface_sharing="announce",
+                      interface_persistence="persist"):
     """mini-swe-agent config for one agent.
 
     Carries the three fixes the Pro images need, each of which is a silent failure otherwise:
@@ -469,7 +559,8 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
     coord = COORD_BROADCAST if comm_mode == "broadcast" else COORD_P2P
     if beliefs:
         coord += COORD_BELIEFS
-    docs = _MINI_COMM_DOCS[comm_mode] + (_MINI_BELIEF_DOC if beliefs else "")
+    docs = (_MINI_COMM_DOCS if interface_sharing == "announce"
+            else _MINI_COMM_DOCS_ON_REQUEST)[comm_mode] + (_MINI_BELIEF_DOC if beliefs else "")
     # MINI_SYSTEM is .format()-safe: unlike SYSTEM_PROMPT it holds no jinja placeholders
     # (mini renders only the INSTANCE template), so the braces here are all real slots.
     model_cfg = {"model_name": model, "model_kwargs": {"drop_params": True}}
@@ -536,12 +627,18 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
                 "PATH": "/root/tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:"
                         "/usr/bin:/sbin:/bin",
                 "PYTHONPATH": "/root/tools/lib",
+                # Read by tools/comm/bin/publish_interface; absent means the announce behaviour.
+                **({"INTERFACE_SHARING": interface_sharing,
+                    "INTERFACE_PERSISTENCE": interface_persistence}
+                   if interface_sharing != "announce" else {}),
             },
         },
         "agent": {
-            "system_template": MINI_SYSTEM.format(
+            "system_template": mini_system_prompt(
                 coord=coord, comm_docs=docs, rounds=rounds, steps=steps_per_round,
-                retention=RETENTION_CUMULATIVE if keep_expired else RETENTION_EPHEMERAL_MINI),
+                comm_mode=comm_mode, keep_expired=keep_expired,
+                interface_sharing=interface_sharing,
+                interface_persistence=interface_persistence),
             "instance_template": MINI_INSTANCE,
             # Taken from the paper's swebp.yaml, identical to the solo arm (see swebp_templates):
             # the 10k-capped head/tail observation wrapper with <returncode>, and the full
@@ -561,7 +658,7 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
              call_limit=0, submit_gate=False, last_n_observations=6, comm_mode="p2p",
              beliefs=False, scaffold="swe-agent", rounds=10, steps_per_round=6,
              reasoning_effort=None, request_timeout=None, keep_expired=False,
-             temperature=None):
+             temperature=None, interface_sharing="announce", interface_persistence="persist"):
     spec = json.loads((inst_dir / "spec.json").read_text())
     inst_id = spec["instance_id"]
 
@@ -582,6 +679,9 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                     # What the system prompt TELLS the agent; orchestrate.py checks its own
                     # --keep-expired-messages against this before starting any container.
                     "message_retention": "cumulative" if keep_expired else "ephemeral",
+                    # Read back by orchestrate.py, which owns the per-round reprinting.
+                    "interface_sharing": interface_sharing,
+                    "interface_persistence": interface_persistence,
                     # "default" = none sent, the provider decides. Folders without this field
                     # predate it: their mini runs were configured with 0.0.
                     "temperature": "default" if temperature is None else temperature},
@@ -599,7 +699,9 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                                     rounds=rounds, steps_per_round=steps_per_round,
                                     reasoning_effort=reasoning_effort,
                                     request_timeout=request_timeout,
-                                    keep_expired=keep_expired, temperature=temperature)
+                                    keep_expired=keep_expired, temperature=temperature,
+                                    interface_sharing=interface_sharing,
+                                    interface_persistence=interface_persistence)
             out = inst_dir / agent["id"] / "mini.yaml"
         else:
             cfg = build_agent_config(spec, agent, inst_dir, model=model,
@@ -682,12 +784,25 @@ def main():
                     help="Tell agents that messages stay in context for the whole run. Pass it "
                          "here AND to orchestrate.py, which does the actual retention and "
                          "refuses to start if the two disagree.")
+    ap.add_argument("--interface-sharing", choices=INTERFACE_SHARING, default="announce",
+                    help="'announce' (default, what every earlier sweep ran): agents are told to "
+                         "announce each name they write, and publish_interface always goes to "
+                         "everyone. 'on_request': agents are told to share names when asked, and "
+                         "publish_interface is routed like send_message, so in p2p it can go to "
+                         "one peer. Mini scaffold only.")
+    ap.add_argument("--interface-persistence", choices=INTERFACE_PERSISTENCE, default="persist",
+                    help="'persist' (default): interfaces are reprinted at the start of every "
+                         "round to whoever received them. 'once': an interface is delivered once "
+                         "and then treated exactly like a message (see --keep-expired-messages). "
+                         "'once' requires --interface-sharing on_request. orchestrate.py reads "
+                         "both settings from comm_mode.json.")
     ap.add_argument("--comm-mode", choices=COMM_MODES, default="p2p",
                     help="Communication harness (default: p2p). 'p2p': send_message may be "
                          "addressed to one "
                          "peer by id (delivered to that agent alone) or to 'all'. 'broadcast': "
                          "send_message has NO recipient argument at all and always reaches "
-                         "every peer. publish_interface broadcasts in both. Delivery is push "
+                         "every peer. publish_interface broadcasts in both, unless "
+                         "--interface-sharing on_request. Delivery is push "
                          "in both -- there is no read tool; the host injects each agent's "
                          "messages into its context at the start of the next round.")
     ap.add_argument("--beliefs", action="store_true",
@@ -714,6 +829,10 @@ def main():
         # SWE-agent's model class treats 0.0 as "not set" and sends nothing, so accepting the
         # flag there would record a temperature that never reached the model.
         ap.error("--temperature is only supported with --scaffold mini")
+    if args.interface_sharing != "announce" and args.scaffold != "mini":
+        ap.error("--interface-sharing on_request is only supported with --scaffold mini")
+    if args.interface_persistence != "persist" and args.interface_sharing == "announce":
+        ap.error("--interface-persistence once requires --interface-sharing on_request")
 
     # No-ops immediately for models litellm already prices (claude-*, gpt-*, ...); only prompts
     # via UnregisteredModelError for genuinely unknown models (self-hosted / institute-proxied).
@@ -741,7 +860,9 @@ def main():
                                  reasoning_effort=args.reasoning_effort,
                                  request_timeout=args.request_timeout,
                                  keep_expired=args.keep_expired_messages,
-                                 temperature=args.temperature)
+                                 temperature=args.temperature,
+                                 interface_sharing=args.interface_sharing,
+                                 interface_persistence=args.interface_persistence)
         cell = args.comm_mode + (" + beliefs" if args.beliefs else "")
         print(f"{d.name}: image={image}  harness={cell}  ->  {len(written)} solver config(s)")
 

@@ -150,6 +150,13 @@ def interface_registry(board):
     return list(current.values())
 
 
+def registry_for(board, me):
+    """The registry as ONE agent sees it, when interfaces are routed like messages: contracts it
+    published or was sent. Filtered BEFORE newest-wins, so a correction sent to one peer leaves
+    the others on the version they were last given."""
+    return interface_registry([m for m in board if m.get("from") == me or visible_to(m, me)])
+
+
 def render_registry(entries, me):
     lines = []
     for m in entries:
@@ -506,6 +513,9 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
     except Exception:
         cell = {"mode": "p2p", "beliefs": False}
     beliefs_on = bool(cell.get("beliefs"))
+    # Folders generated before these fields existed ran announce + persist.
+    iface_sharing = cell.get("interface_sharing", "announce")
+    iface_persistence = cell.get("interface_persistence", "persist")
     # Which agent framework the configs were generated for. Recorded in comm_mode.json at
     # generate time for the same reason the harness is: the artifacts on disk (solver.yaml vs
     # mini.yaml) already committed to it, so re-specifying it here could only disagree.
@@ -515,6 +525,7 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
     print(f"  context retention: "
           + ("CUMULATIVE (--keep-expired-messages: notices and own sends never expire)"
              if keep_expired else "ephemeral (notices expire each round; own sends after two)"))
+    print(f"  interfaces: sharing={iface_sharing}  persistence={iface_persistence}")
 
     # Retention is a controlled variable, so the run folder has to state its own policy -- the
     # comm bundle on disk records the harness, but nothing in the artifacts would otherwise say
@@ -523,6 +534,8 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
     (inst_dir / "run_policy.json").write_text(json.dumps({
         "keep_expired_messages": bool(keep_expired),
         "message_retention": "cumulative" if keep_expired else "ephemeral",
+        "interface_sharing": iface_sharing,
+        "interface_persistence": iface_persistence,
         "rounds": rounds,
         "steps_per_round": steps_per_round,
         "per_agent_cost_budget": per_agent_cost_budget,
@@ -578,7 +591,9 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
         print(f"  -- round {r + 1}/{rounds} --")
         frozen = list(board)          # every agent this round sees the SAME board state
         frozen_keys = {_msg_key(m) for m in frozen}
-        registry = interface_registry(frozen)   # standing contracts, identical for everyone
+        # Standing contracts. Identical for everyone when interfaces always go to all; routed
+        # like messages, each agent's view is built below. Empty when they do not persist.
+        registry = interface_registry(frozen) if iface_persistence == "persist" else []
         submitted, pending = {}, []
         for a in spec["agents"]:
             aid = a["id"]
@@ -593,6 +608,8 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
             sc.write_file(ROUND_FILE_IN_IMAGE, str(r + 1))
             mine = [m for m in deliveries if visible_to(m, aid)]
             beliefs = read_beliefs(sc, aid) if beliefs_on else {}
+            if iface_sharing == "on_request" and iface_persistence == "persist":
+                registry = registry_for(frozen, aid)
             _notify_round(sc, r, aid, mine, beliefs, submitted_round.get(aid), registry,
                           keep_expired=keep_expired)
             if mine:

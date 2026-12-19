@@ -5,20 +5,64 @@ function/class you define in your file that another agent will import and call).
 Refuses to publish a symbol that does not actually exist in a file you own. See lib/verify.py
 for why: announcing a contract you never wrote is worse than saying nothing, because peers
 code against it and the break surfaces only at import time.
+
+Two calling conventions, chosen by INTERFACE_SHARING (set by gen_solver_config.py):
+
+  announce (default)  publish_interface '<signature>'             always to every peer
+  on_request          publish_interface <to> '<signature>'        routed like send_message: one
+                      peer or 'all' in p2p, every peer in broadcast (which takes no <to>). In
+                      p2p a missing <to> is refused, so nothing is sent to everyone by accident.
 """
 import argparse
+import os
 
-from board import agent_id, append
+from board import agent_id, append, comm_mode, roster
 from verify import missing
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("signature", help="the exact signature, e.g. 'def is_python_identifier(s: str) -> bool'")
+def main_on_request():
+    to_arg = "" if comm_mode() == "broadcast" else "<agent_id|all> "
+    ap = argparse.ArgumentParser(usage=f"publish_interface {to_arg}'<signature>' "
+                                       "[--description '<text>']")
+    ap.add_argument("args", nargs="+", help="recipient (p2p only), then the quoted signature")
     ap.add_argument("--description", default="", help="how/where peers should use it")
-    a = ap.parse_args()
+    a = ap.parse_intermixed_args()   # recipient and signature may straddle --description
+    if len(a.args) > 2:
+        ap.error("too many arguments -- put the whole signature in quotes")
+    signature = a.args[-1]
+    to = a.args[0] if len(a.args) == 2 else "all"
+    known = {r.get("id") for r in roster()} | {"all"}
+    if len(a.args) == 1 and signature in known:
+        ap.error(f"'{signature}' is a recipient; the signature is missing")
+    if comm_mode() == "broadcast":
+        to = "all"                            # topology is not the model's to circumvent
+    elif len(a.args) == 1:
+        print("NOT PUBLISHED: no recipient given. Who should receive this interface? Name one "
+              f"peer, or 'all' for every peer: {sorted(known - {agent_id()})}\n"
+              "Usage: publish_interface <agent_id|all> '<signature>' --description '<text>'")
+        return
+    elif known != {"all"} and to not in known:
+        print(f"Unknown recipient '{to}'. Known agents: {sorted(known)}. "
+              "Use list_agents to see peers, or 'all' to broadcast.")
+        return
+    elif to == agent_id():
+        print("You cannot publish an interface to yourself. Address a peer (list_agents) "
+              "or use 'all'.")
+        return
+    if refused(signature):
+        return
+    append({"type": "interface", "to": to, "signature": signature, "text": a.description})
+    # Without persistence an interface must age out of the sender's context as its messages do.
+    # "] message sent." is what scaffolds.SENT_MARKS matches to do that.
+    if os.environ.get("INTERFACE_PERSISTENCE") == "once":
+        head = f"[{agent_id()} -> {to}] message sent. Published interface: {signature}"
+    else:
+        head = f"[{agent_id()} -> {to}] published interface: {signature}"
+    print(f"{head}\nYour peers receive it at the start of the next round.")
 
-    absent = missing(a.signature)
+
+def refused(signature) -> bool:
+    absent = missing(signature)
     if absent:
         print(
             f"NOT PUBLISHED: `{absent}` does not exist in any file you own, so this contract "
@@ -27,6 +71,16 @@ def main():
             "If you cannot write it, say so with `send_message` instead -- your peers will "
             "code against anything you publish here."
         )
+    return bool(absent)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("signature", help="the exact signature, e.g. 'def is_python_identifier(s: str) -> bool'")
+    ap.add_argument("--description", default="", help="how/where peers should use it")
+    a = ap.parse_args()
+
+    if refused(a.signature):
         return
 
     append({"type": "interface", "to": "all",
@@ -36,4 +90,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main_on_request() if os.environ.get("INTERFACE_SHARING") == "on_request" else main()
