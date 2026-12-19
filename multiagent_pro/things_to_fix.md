@@ -8,6 +8,14 @@ sections.
 
 ## A. Blocks the multi-agent run on bench34_noreq
 
+### A10. Agents can read the real fix from git history and the internet
+All 34 bench34 images contain the fix commit, and solver containers have network access. DeepSeek
+p2p saw gold-patch lines on 24 of 34 instances, so its 25/34 is not usable. The current seal hides
+only teammates' files.
+
+Fix: add a history seal and a network seal to the sealed variant. Evidence and plan:
+`upstream_fix_leak.md`.
+
 ### A2. The SWE-agent prompt claims requirements are present
 `aci/gen_solver_config.py:100-102` — *"The problem statement and requirements below are complete
 and unedited."*
