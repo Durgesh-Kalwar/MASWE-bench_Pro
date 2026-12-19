@@ -18,7 +18,7 @@ An agent working on an instance can read the commit that solves it, by two route
 2. **The internet.** Solver containers run on Docker's default network, so `curl` to GitHub works.
 
 DeepSeek used both. In its p2p sweep (25/34 solved), agents were shown lines of the gold patch on
-24 of 34 instances, and 13 of the 25 solved instances had at least a quarter of the gold patch
+24 of 34 instances, and 13 of the 25 solved instances had at least a quarter of its new lines
 printed to an agent. **The 25/34 is not a usable score.**
 
 ## Who is affected
