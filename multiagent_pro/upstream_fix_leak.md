@@ -138,7 +138,8 @@ commit. The data is removed rather than filtered by command.
 
 | layer | hides | where |
 |---|---|---|
-| file seal + git guard | teammates' files | always on for mini (CHECKPOINT 18) |
+| file seal | teammates' files | with `--seal-upstream` only (since 2026-12-21; before that, always on for mini, CHECKPOINT 18) |
+| text guard | commands naming a teammate's file | always on, sealed or open |
 | history seal | commits after the base commit | `aci/build_sealed_images.py` |
 | network seal | GitHub, PyPI, everything else | `--network none` |
 
@@ -150,7 +151,14 @@ commit. The data is removed rather than filtered by command.
    `comm_mode.json`. A missing or stale image is an error; it never falls back to the original.
 3. After grading: `python metrics/upstream_leak_audit.py <run root>`.
 
-It is off by default, so earlier setups reproduce. Grading always uses the original images.
+It is off by default. Grading always uses the original images.
+
+**Sealed vs open (decided 2026-12-21).** Sealed means all three: teammates' files removed from the
+container, history cut at the base commit, and no network. Open means none of them: only the text
+guard stands between an agent and a teammate's file. Before 2026-12-21 the file seal was on in
+every mini run, so the open qwen36 runs `p2p_onreq_open` and `broadcast_onreq_open` were rerun;
+the originals are kept as `*_onreq_open_peerfiles_hidden`. Older launchers that relied on the
+file seal without `--seal-upstream` now get the text guard only.
 
 ## How it works
 

@@ -607,9 +607,11 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
                         + (["--network", "none"] if seal_upstream else []),
             "repo_root": REPO_ROOT_IN_IMAGE,
             "scope_deny": agent.get("deny", []),
-            # Peer sources are removed from the worktree at start (mini_scaffold.seal_script);
-            # the base commit lets the git guard allow `git diff <base>` as a working-tree diff.
-            "scope_seal": True,
+            # Peer sources are removed from the worktree at start (mini_scaffold.seal_script),
+            # but only in a sealed run: --seal-upstream means peer files hidden, history cut at
+            # the base commit and no network. An open run keeps only the text guard (scope_deny).
+            # The base commit lets the git guard allow `git diff <base>` as a working-tree diff.
+            "scope_seal": bool(seal_upstream),
             "scope_base_commit": spec.get("base_commit", ""),
             "env": {
                 "REPO_ROOT": REPO_ROOT_IN_IMAGE,
@@ -811,8 +813,11 @@ def main():
     ap.add_argument("--seal-upstream", action="store_true",
                     help="Keep the real fix out of reach: run solvers on images whose git "
                          "history ends at the base commit (aci/build_sealed_images.py, which "
-                         "must have been run) and with no network. orchestrate.py checks every "
-                         "container and stops the instance if either fails. Mini scaffold only.")
+                         "must have been run) and with no network, and remove peers' files from "
+                         "each container. orchestrate.py checks every container and stops the "
+                         "instance if the history or network check fails. Without this flag a "
+                         "run is open: only the text guard keeps agents out of peers' files. "
+                         "Mini scaffold only.")
     ap.add_argument("--comm-mode", choices=COMM_MODES, default="p2p",
                     help="Communication harness (default: p2p). 'p2p': send_message may be "
                          "addressed to one "
