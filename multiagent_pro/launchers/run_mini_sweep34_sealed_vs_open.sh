@@ -11,6 +11,10 @@
 # sealed = --seal-upstream: no git history after the base commit, no network. open = original
 # images with network. Results: harness50/<setting>_onreq_<seal>/mini_swe_agent/<model>.
 #
+# PERSIST=persist (default) reprints published interfaces every round to their recipients.
+# PERSIST=once delivers each interface once, like a message; results go to
+# harness50/<setting>_onreq_once_<seal>/mini_swe_agent/<model>.
+#
 # Runs the code it sits in, so launch it from a frozen copy of the repo: orchestrate.py is loaded
 # afresh for every instance, and an edit during a sweep would change the later instances.
 # Refuses any ROOT that already exists. Waits before each instance while the docker disk is low.
@@ -20,6 +24,8 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SRC=$REPO/multiagent_pro_bench34_noreq
 H50=/media/data/dkalwar/harness50
 STEPS=6; MIN_FREE_GB=8
+PERSIST=${PERSIST:-persist}
+case "$PERSIST" in persist) TAG=onreq;; once) TAG=onreq_once;; *) echo "PERSIST must be persist or once"; exit 1;; esac
 usage() { echo "usage: $0 qwen36|deepseek sweep|trial [p2p|broadcast|p2p_beliefs:sealed|open ...]"; exit 1; }
 [ $# -ge 2 ] || usage
 WHO=$1; KIND=$2; shift 2
@@ -40,7 +46,7 @@ case "$KIND" in
          [ ${#INSTANCES[@]} -eq 34 ] || { echo "expected 34 instances, got ${#INSTANCES[@]}"; exit 1; };;
   *) usage;;
 esac
-root_of() { echo "$BASE/${1%%:*}_onreq_${1##*:}/$CELL"; }   # $1 = setting:seal
+root_of() { echo "$BASE/${1%%:*}_${TAG}_${1##*:}/$CELL"; }   # $1 = setting:seal
 for C in "${CELLS[@]}"; do
   case "$C" in p2p:sealed|p2p:open|broadcast:sealed|broadcast:open|p2p_beliefs:sealed|p2p_beliefs:open) ;;
                *) echo "unknown cell: $C"; exit 1;; esac
@@ -80,11 +86,11 @@ for C in "${CELLS[@]}"; do
       cp "$d/SCOPE.txt" "$d/local_issue.md" "$ROOT/$INST/$a/" 2>/dev/null
     done
   done
-  echo "START $(date -Is) instances=${#INSTANCES[@]} rounds=$ROUNDS steps=$STEPS parallel=$PAR model=$MODEL effort=high temperature=default timeout=$TIMEOUT harness=$ARM seal_upstream=$SEAL retention=cumulative interfaces=on_request,persist code=$REPO" > "$ROOT/progress.txt"
+  echo "START $(date -Is) instances=${#INSTANCES[@]} rounds=$ROUNDS steps=$STEPS parallel=$PAR model=$MODEL effort=high temperature=default timeout=$TIMEOUT harness=$ARM seal_upstream=$SEAL retention=cumulative interfaces=on_request,$PERSIST code=$REPO" > "$ROOT/progress.txt"
   # --rounds/--steps/--keep-expired-messages are written into the prompt; must match orchestrate.
   python3 multiagent_pro/aci/gen_solver_config.py --output "$ROOT" --instances "${INSTANCES[@]}" \
       --scaffold mini "${COMM[@]}" ${SEALARG[@]+"${SEALARG[@]}"} \
-      --interface-sharing on_request --interface-persistence persist \
+      --interface-sharing on_request --interface-persistence "$PERSIST" \
       --model "openai/$MODEL" --api-base "$OPENAI_BASE_URL" \
       --reasoning-effort high --request-timeout "$TIMEOUT" \
       --price-per-million-tokens 0.0 --output-price-per-million-tokens 0.0 \
