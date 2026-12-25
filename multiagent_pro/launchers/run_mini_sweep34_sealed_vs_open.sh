@@ -17,6 +17,7 @@
 #
 # Runs the code it sits in, so launch it from a frozen copy of the repo: orchestrate.py is loaded
 # afresh for every instance, and an edit during a sweep would change the later instances.
+# SWEEP_PAR=N (env) overrides how many instances run at once.
 # Refuses any ROOT that already exists. Waits before each instance while the docker disk is low.
 # Expect about 6 h per cell for qwen36 (PAR=5) and 39 h for deepseek (PAR=10).
 set -u
@@ -34,6 +35,7 @@ case "$WHO" in
   deepseek) MODEL=deepseek-v4-1-flash; CELL=mini_swe_agent/deepseek_v4_1_flash; PAR=10; TIMEOUT=1800;;
   *) usage;;
 esac
+PAR=${SWEEP_PAR:-$PAR}   # SWEEP_PAR overrides instances run at once, e.g. several cells side by side
 CELLS=("$@")
 case "$KIND" in
   trial) ROUNDS=2; GRADE=0; BASE=$H50/_trial_sweep34_sealed_vs_open
