@@ -12,6 +12,33 @@ sections.
 Fixed for mini by `--seal-upstream`. SWE-agent runs still use the original images with network
 access, and the flag is refused there. Evidence and design: `upstream_fix_leak.md`.
 
+### A11. CRITICAL: sealed runs still show a peer's original code (two routes)
+Found 2026-12-26 by `metrics/comm_directed.py` while scanning the 7 qwen36 runs. Neither route
+shows the fix: both give the peer's file as it was at the base commit. But the sealed setup is
+meant to hide the peer's file entirely, so both must be blocked.
+
+1. **The installed package copy.** Some images also have the project installed as a regular
+   package, e.g. `/usr/local/lib/python3.9/dist-packages/ansible`. The seal hides only `/app/...`,
+   so an import that does not add `/app/lib` to the path loads the installed copy, and even
+   `inspect.getsource` prints the full source. Evidence: `broadcast_onreq_sealed`, qwen36,
+   ansible-5640093f, agent_2, round 8 printed `get_action_args_with_defaults` from the sealed
+   `lib/ansible/executor/module_common.py`. The installed copy equals the base commit (checked).
+2. **The compiled `.pyc` left by the seal.** The seal compiles a hidden file to `.pyc` so imports
+   still work. The source cannot be read, but `inspect.signature(...)`, docstrings and `dir()`
+   still work. Evidence: `p2p_onreq_sealed`, qwen36, ansible-d58e69c8, agent_2, round 4 printed
+   `fetch_url`'s full signature from `urls.pyc`.
+
+To do before the fix:
+- Find which sealed images have an installed copy of the project (`pip show`, or `find / -name
+  <peer file>` outside `/app`), and seal those copies too.
+- Decide how to handle the `.pyc`. Blocking it fully would break imports of the peer's module, so
+  tests that touch it could not run. Options: strip docstrings and signatures (e.g. compile with
+  `-OO` and wrap callables), or accept signature-level visibility and document it.
+- Rerun `comm_directed.py` peer-read scan afterwards: sealed runs should show 0 definition reads.
+
+Affects every sealed run so far: qwen36 (all sealed cells) and DeepSeek (all sealed cells, including
+the runs going now). Rates: 2 definition reads in qwen36 sealed runs, against 56 in non-sealed runs.
+
 ### A2. The SWE-agent prompt claims requirements are present
 `aci/gen_solver_config.py:100-102` — *"The problem statement and requirements below are complete
 and unedited."*
