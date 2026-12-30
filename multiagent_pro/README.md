@@ -17,6 +17,37 @@ The scripts:
   interface + a round-based orchestrator that drives the agents and grades the result. Its
   design and decision choices are documented in [`multiagent_aci.md`](multiagent_aci.md).
 
+## Budgeted runs
+
+Each agent has its own token allowance for ordinary `send_message` bodies across the full
+instance. The host tells agents their initial cap and returns the charge and balance after
+each send attempt. It rejects messages that would exceed the balance before they reach the
+shared board. A broadcast costs one message body, and a rejected message uses no tokens.
+Receiving messages and publishing an interface contract with `publish_interface` are free.
+
+| Tier | Tokens per agent | Agents who used more in the December 27 Qwen sweeps |
+| --- | ---: | ---: |
+| Tight | 96 | 169/360 |
+| Medium | 256 | 79/360 |
+| Liberal | 512 | 34/360 |
+
+Use the same local [Qwen tokenizer](https://huggingface.co/Qwen/Qwen3.6-35B-A3B/blob/7da1103/tokenizer.json)
+for both models when comparing the same budget tiers. Install `tokenizers` in the active
+mini-swe-agent environment and export `OPENAI_API_KEY` and its matching `OPENAI_BASE_URL`.
+With Docker and the benchmark images available, a sealed trial can be configured as follows.
+
+```bash
+H50_ROOT=/path/to/runs MESSAGE_TOKENIZER=/path/to/tokenizer.json MESSAGE_BUDGET=tight \
+  bash multiagent_pro/launchers/run_mini_sweep34_sealed_vs_open.sh qwen36 trial p2p:sealed
+```
+
+Use `kimi` for Kimi K2.7 Code, `broadcast:sealed` for broadcast, or `MESSAGE_BUDGET=unlimited`
+for a matching control. A trial runs one instance for two rounds. A sweep runs the 34 benchmark
+instances for ten rounds and grades the results. The launcher uses compact coordination and
+once-only interface delivery with cumulative context for all budget tiers. Results land under
+`H50_ROOT/budgeted_runs/`. Each instance records per-agent spend and rejections in
+`message_budget.json` and per-attempt decisions in the trajectories.
+
 ## 1. Formulation
 
 A Pro instance `x` (description split across `problem_statement` + `requirements` +

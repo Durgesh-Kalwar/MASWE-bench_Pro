@@ -73,6 +73,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from message_budget import MessageBudget, load_tokenizer
+
 REPO_DIR = Path(__file__).resolve().parent.parent.parent
 BUILD_SCRIPT = REPO_DIR / "multiagent_pro" / "build_multiagent_pro.py"
 # Reuse the comm bundle's signature parser rather than re-deriving it here: the interface
@@ -99,6 +101,38 @@ NOOP_MARKER = "###MULTIAGENT-NO-OP###"
 def _msg_key(m):
     return (m.get("from"), round(float(m.get("ts", 0)), 6), m.get("to"), m.get("text"),
             m.get("signature"))
+
+
+def collect_budgeted_posts(sc, aid, frozen, seen, accepted, budget):
+    """Process each new post once. Only admitted posts go to the round barrier."""
+    posted = json.loads(sc.read_file(COMM_BOARD_IN_IMAGE))
+    if not isinstance(posted, list):
+        raise ValueError(f"{aid}: invalid message board during budget check")
+    new = []
+    for message in posted:
+        if (not isinstance(message, dict) or message.get("from") != aid
+                or message.get("type") not in ("message", "interface")):
+            continue
+        key = _msg_key(message)
+        if key not in seen:
+            seen.add(key)
+            new.append(message)
+    admitted, decisions = budget.admit(aid, new)
+    accepted.extend(admitted)
+    if len(admitted) < len(new):
+        sc.write_file(COMM_BOARD_IN_IMAGE, json.dumps(frozen + accepted))
+    if decisions:
+        feedback = []
+        for item in decisions:
+            to, cost, remaining = item["to"], item["tokens"], item["remaining"]
+            if item["accepted"]:
+                feedback.append(f"Sent to {to} for next-round delivery. Charged {cost} tokens. "
+                                f"{remaining} tokens remaining.")
+            else:
+                feedback.append(f"NOT SENT to {to}. The message needs {cost} tokens, with "
+                                f"{remaining} remaining. You can resend a shorter message.")
+        sc.inject("Message budget\n" + "\n".join(feedback))
+    return decisions
 
 
 def visible_to(msg, me):
@@ -510,7 +544,7 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
     # disagree with the bundle the agents are actually running.
     try:
         cell = json.loads((inst_dir / "comm_mode.json").read_text())
-    except Exception:
+    except FileNotFoundError:
         cell = {"mode": "p2p", "beliefs": False}
     beliefs_on = bool(cell.get("beliefs"))
     # Folders generated before these fields existed ran announce + persist.
@@ -520,6 +554,14 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
     # generate time for the same reason the harness is: the artifacts on disk (solver.yaml vs
     # mini.yaml) already committed to it, so re-specifying it here could only disagree.
     scaffold_name = cell.get("scaffold", "swe-agent")
+    budget_config = cell.get("message_budget")
+    message_budget = None
+    if budget_config is not None:
+        if scaffold_name != "mini":
+            raise ValueError("budgeted runs require the mini scaffold")
+        tokenizer = load_tokenizer(Path(budget_config["tokenizer"]), budget_config["tokenizer_sha256"])
+        message_budget = MessageBudget(budget_config["per_agent_tokens"], tokenizer)
+        print(f"  message budget: {message_budget.limit} tokens per agent for this instance")
     print(f"  harness: {cell.get('mode', 'p2p')}"
           f"{' + beliefs' if beliefs_on else ''}  |  scaffold: {scaffold_name}")
     print(f"  context retention: "
@@ -542,6 +584,8 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
         "rounds": rounds,
         "steps_per_round": steps_per_round,
         "per_agent_cost_budget": per_agent_cost_budget,
+        **({"coordination_text": cell["coordination_text"]} if "coordination_text" in cell else {}),
+        **({"message_budget": budget_config} if message_budget else {}),
     }, indent=2))
 
     if scaffold_name == "mini":
@@ -625,6 +669,9 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
             if mine:
                 print(f"    [{aid}] delivered {len(mine)} message(s) from round {r}")
             round_steps = []
+            if message_budget:
+                seen = set(frozen_keys)
+                posted_now = []
             passed = False
             ctx_path = inst_dir / aid / "context" / "messages.jsonl"
             for k in range(steps_per_round):
@@ -632,6 +679,11 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
                     dump_context(ctx_path, sc, r, k + 1)
                 try:
                     res = sc.step()
+                    record = res.as_record()
+                    if message_budget:
+                        decisions = collect_budgeted_posts(sc, aid, frozen, seen, posted_now, message_budget)
+                        if decisions:
+                            record["message_budget"] = decisions
                 except Exception as e:
                     # SWE-agent turns most failures into done-steps, but re-raises
                     # TotalCostLimitExceededError -- unguarded that would abort run_agents
@@ -639,7 +691,6 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
                     print(f"    [{aid}] step raised {type(e).__name__}: {e} -- retiring agent")
                     retired[aid] = True
                     break
-                record = res.as_record()
                 round_steps.append(record)
                 print(f"    [{aid}] step {record['step']}: {_format_tool_calls(record['tool_calls'])}")
                 if NOOP_MARKER in (res.observation or ""):
@@ -662,14 +713,15 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
             traj_dir = inst_dir / aid / "traj"
             traj_dir.mkdir(parents=True, exist_ok=True)
             (traj_dir / f"round_{r + 1}.json").write_text(json.dumps(round_steps, indent=2))
-            try:            # stage this agent's new messages; do NOT publish them yet
-                posted = json.loads(sc.read_file(COMM_BOARD_IN_IMAGE))
-                if not isinstance(posted, list):
+            if not message_budget:
+                try:            # stage this agent's new messages; do NOT publish them yet
+                    posted = json.loads(sc.read_file(COMM_BOARD_IN_IMAGE))
+                    if not isinstance(posted, list):
+                        posted = []
+                except Exception:
                     posted = []
-            except Exception:
-                posted = []
-            posted_now = [m for m in posted
-                          if isinstance(m, dict) and _msg_key(m) not in frozen_keys]
+                posted_now = [m for m in posted
+                              if isinstance(m, dict) and _msg_key(m) not in frozen_keys]
             pending.extend(posted_now)
             if beliefs_on:
                 # Post-turn state, so the archive shows what the agent believed going INTO
@@ -692,6 +744,11 @@ def run_agents(inst_dir, spec, rounds, steps_per_round, dump_context_enabled=Fal
         # Rewritten every round, not just at the end, so a run killed mid-flight still leaves
         # usable communication counts behind.
         (inst_dir / "comm_stats.json").write_text(json.dumps(stats, indent=2))
+        if message_budget:
+            (inst_dir / "message_budget.json").write_text(json.dumps({
+                **budget_config,
+                "agents": message_budget.summary(scaffolds),
+            }, indent=2))
         cost = _cost_stats(stats, per_agent_budget=per_agent_cost_budget,
                            n_agents=len(spec["agents"]))
         (inst_dir / "cost_stats.json").write_text(json.dumps(cost, indent=2))

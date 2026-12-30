@@ -34,6 +34,7 @@ from pathlib import Path
 import yaml
 
 from build_runtime_image import derived_runtime_tag
+from message_budget import budget_limit, load_tokenizer, tokenizer_digest
 
 REPO_DIR = Path(__file__).resolve().parent.parent.parent          # MASWE-bench_Pro/
 ACI_TOOLS = Path(__file__).resolve().parent / "tools"             # .../multiagent_pro/aci/tools
@@ -467,22 +468,62 @@ RETENTION_ONCE_CUMULATIVE = (
 INTERFACE_SHARING = ("announce", "on_request")
 INTERFACE_PERSISTENCE = ("persist", "once")
 
+# The coordination prose from the December 27 compact Qwen sweeps.
+_COMPACT_RETENTION = ("Messages and published interfaces are each delivered once, at the beginning "
+                      "of a round, and then stay in your context for the rest of the run.")
+COMPACT_COORD = {
+    "broadcast": ("Every message you send goes to ALL of your peers at once. To share a name (a "
+                  "function, class, or signature) with ALL of your peers at once, use the "
+                  "`publish_interface` command with the exact name you actually wrote. Publishing "
+                  "a name you have not written is refused by the tool. " + _COMPACT_RETENTION),
+    "p2p": ("Every message you send can be sent to ONE peer by id, or to ‘all’ of your peers "
+            "at once. To share a name (a function, class, or signature), use the "
+            "`publish_interface` command with the exact name you actually wrote. Publishing a name "
+            "you have not written is refused by the tool. A published interface is delivered the "
+            "same way as a message: to ONE peer by id, or to 'all' of your peers at once. "
+            + _COMPACT_RETENTION),
+}
+COMPACT_BELIEFS = (" You are also allowed to keep PRIVATE notes on all your peers. Other agents "
+                   "cannot see your notes. Your notes are shown back to you at the start of every "
+                   "round.")
+
 
 def mini_system_prompt(*, coord, comm_docs, rounds, steps, comm_mode, keep_expired,
-                       interface_sharing="announce", interface_persistence="persist"):
+                       interface_sharing="announce", interface_persistence="persist",
+                       coordination_text="full", beliefs=False, message_budget=None):
     """The mini system prompt for one run's interface settings."""
     kw = dict(coord=coord, comm_docs=comm_docs, rounds=rounds, steps=steps)
     if interface_sharing == "announce":
         retention = RETENTION_CUMULATIVE if keep_expired else RETENTION_EPHEMERAL_MINI
-        return MINI_SYSTEM.format(retention=retention, **kw)
-    if interface_persistence == "persist":
-        retention = (INTERFACE_PERSIST[comm_mode] + " "
-                     + (RETENTION_PERSIST_CUMULATIVE if keep_expired
-                        else RETENTION_PERSIST_EPHEMERAL))
+        prompt = MINI_SYSTEM.format(retention=retention, **kw)
     else:
-        retention = RETENTION_ONCE_CUMULATIVE if keep_expired else RETENTION_ONCE_EPHEMERAL
-    return MINI_SYSTEM_ON_REQUEST.format(retention=retention,
-                                         routing=INTERFACE_ROUTING[comm_mode], **kw)
+        if interface_persistence == "persist":
+            retention = (INTERFACE_PERSIST[comm_mode] + " "
+                         + (RETENTION_PERSIST_CUMULATIVE if keep_expired
+                            else RETENTION_PERSIST_EPHEMERAL))
+        else:
+            retention = RETENTION_ONCE_CUMULATIVE if keep_expired else RETENTION_ONCE_EPHEMERAL
+        prompt = MINI_SYSTEM_ON_REQUEST.format(retention=retention,
+                                               routing=INTERFACE_ROUTING[comm_mode], **kw)
+    if coordination_text == "compact":
+        head = "## Coordination\n\n"
+        start = prompt.index(head) + len(head)
+        end = prompt.index("The following commands are on your PATH", start)
+        prose = COMPACT_COORD[comm_mode] + (COMPACT_BELIEFS if beliefs else "")
+        prompt = prompt[:start] + prose + "\n\n" + prompt[end:]
+    if message_budget:
+        limit = message_budget["per_agent_tokens"]
+        prompt += (
+            f"\n## Message budget\n\nYou have {limit} tokens total for the bodies of ordinary "
+            "messages you send through `send_message` across the entire run. The host enforces "
+            "your own cap across rounds. A broadcast costs the same as sending its body to one "
+            "peer. The host reports the cost and your remaining balance after each attempt. "
+            "If a message would exceed your remaining budget, it is rejected and you can retry "
+            "with a shorter message. Receiving messages and publishing actual interface "
+            "contracts with `publish_interface` are free. Reserve interface publications for "
+            "signatures and usage details.\n"
+        )
+    return prompt
 
 
 MINI_INSTANCE = """\
@@ -539,7 +580,8 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
                       call_limit, submit_gate, comm_mode, beliefs, rounds, steps_per_round,
                       reasoning_effort=None, request_timeout=None, keep_expired=False,
                       temperature=None, interface_sharing="announce",
-                      interface_persistence="persist", seal_upstream=False):
+                      interface_persistence="persist", seal_upstream=False,
+                      coordination_text="full", message_budget=None):
     """mini-swe-agent config for one agent.
 
     Carries the three fixes the Pro images need, each of which is a silent failure otherwise:
@@ -622,6 +664,7 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
                 "COMM_BOARD": COMM_BOARD_IN_IMAGE,
                 "AGENTS_ROSTER": json.dumps(roster),
                 "COMM_MODE": comm_mode,
+                **({"MASWE_MESSAGE_BUDGETED": "1"} if message_budget else {}),
                 # No SUBMIT_GATE here, deliberately. Its only readers are
                 # tools/{mini,scoped_fs}/bin/scoped_submit and scoped_fs/lib/submit_gate.py, none
                 # of which MiniScaffold installs any more -- mini records a round by echoing the
@@ -643,7 +686,9 @@ def build_mini_config(spec, agent, inst_dir, *, model, roster, comm_bundle, api_
                 coord=coord, comm_docs=docs, rounds=rounds, steps=steps_per_round,
                 comm_mode=comm_mode, keep_expired=keep_expired,
                 interface_sharing=interface_sharing,
-                interface_persistence=interface_persistence),
+                interface_persistence=interface_persistence,
+                coordination_text=coordination_text, beliefs=beliefs,
+                message_budget=message_budget),
             "instance_template": MINI_INSTANCE,
             # Taken from the paper's swebp.yaml, identical to the solo arm (see swebp_templates):
             # the 10k-capped head/tail observation wrapper with <returncode>, and the full
@@ -664,7 +709,7 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
              beliefs=False, scaffold="swe-agent", rounds=10, steps_per_round=6,
              reasoning_effort=None, request_timeout=None, keep_expired=False,
              temperature=None, interface_sharing="announce", interface_persistence="persist",
-             seal_upstream=False):
+             seal_upstream=False, coordination_text="full", message_budget=None):
     spec = json.loads((inst_dir / "spec.json").read_text())
     inst_id = spec["instance_id"]
 
@@ -691,6 +736,8 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                     # Read back by orchestrate.py, which owns the per-round reprinting.
                     "interface_sharing": interface_sharing,
                     "interface_persistence": interface_persistence,
+                    **({"coordination_text": coordination_text} if coordination_text != "full" else {}),
+                    **({"message_budget": message_budget} if message_budget else {}),
                     # True: solvers run on `image` with no network, and orchestrate.py checks
                     # every container before its first step.
                     "seal_upstream": bool(seal_upstream),
@@ -715,7 +762,9 @@ def generate(inst_dir: Path, *, model, cost_limit, dockerhub_username, api_base=
                                     keep_expired=keep_expired, temperature=temperature,
                                     interface_sharing=interface_sharing,
                                     interface_persistence=interface_persistence,
-                                    seal_upstream=seal_upstream)
+                                    seal_upstream=seal_upstream,
+                                    coordination_text=coordination_text,
+                                    message_budget=message_budget)
             out = inst_dir / agent["id"] / "mini.yaml"
         else:
             cfg = build_agent_config(spec, agent, inst_dir, model=model,
@@ -810,6 +859,14 @@ def main():
                          "and then treated exactly like a message (see --keep-expired-messages). "
                          "'once' requires --interface-sharing on_request. orchestrate.py reads "
                          "both settings from comm_mode.json.")
+    ap.add_argument("--coordination-text", choices=("full", "compact"), default="full",
+                    help="Use the compact prompt from the latest Qwen sweeps. Requires the mini "
+                         "scaffold, on-request sharing, once-only interfaces and cumulative retention.")
+    ap.add_argument("--message-budget", metavar="TIER_OR_TOKENS",
+                    help="Whole-run cap per mini agent for ordinary outgoing message-body tokens. "
+                         "Choose tight (96), medium (256), liberal (512), or a positive integer.")
+    ap.add_argument("--message-tokenizer", type=Path, metavar="TOKENIZER_JSON",
+                    help="Local model tokenizer.json used to count outgoing message-body tokens.")
     ap.add_argument("--seal-upstream", action="store_true",
                     help="Keep the real fix out of reach: run solvers on images whose git "
                          "history ends at the base commit (aci/build_sealed_images.py, which "
@@ -857,6 +914,27 @@ def main():
         ap.error("--seal-upstream is only supported with --scaffold mini")
     if args.interface_persistence != "persist" and args.interface_sharing == "announce":
         ap.error("--interface-persistence once requires --interface-sharing on_request")
+    if args.coordination_text == "compact" and not (
+        args.scaffold == "mini" and args.interface_sharing == "on_request"
+        and args.interface_persistence == "once" and args.keep_expired_messages
+    ):
+        ap.error("--coordination-text compact requires --scaffold mini --interface-sharing on_request "
+                 "--interface-persistence once --keep-expired-messages")
+    message_budget = None
+    if args.message_budget is not None:
+        if args.scaffold != "mini" or args.message_tokenizer is None:
+            ap.error("--message-budget requires --scaffold mini and --message-tokenizer")
+        try:
+            limit = budget_limit(args.message_budget)
+            path = args.message_tokenizer.resolve()
+            digest = tokenizer_digest(path)
+            load_tokenizer(path, digest)
+        except (OSError, ValueError, ImportError) as error:
+            ap.error(f"cannot configure message budget: {error}")
+        message_budget = {"tier": args.message_budget, "per_agent_tokens": limit,
+                          "tokenizer": str(path), "tokenizer_sha256": digest}
+    elif args.message_tokenizer is not None:
+        ap.error("--message-tokenizer requires --message-budget")
 
     # No-ops immediately for models litellm already prices (claude-*, gpt-*, ...); only prompts
     # via UnregisteredModelError for genuinely unknown models (self-hosted / institute-proxied).
@@ -887,7 +965,9 @@ def main():
                                  temperature=args.temperature,
                                  interface_sharing=args.interface_sharing,
                                  interface_persistence=args.interface_persistence,
-                                 seal_upstream=args.seal_upstream)
+                                 seal_upstream=args.seal_upstream,
+                                 coordination_text=args.coordination_text,
+                                 message_budget=message_budget)
         cell = args.comm_mode + (" + beliefs" if args.beliefs else "")
         print(f"{d.name}: image={image}  harness={cell}  ->  {len(written)} solver config(s)")
 
